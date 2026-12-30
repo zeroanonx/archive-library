@@ -1,0 +1,463 @@
+"""Local archive administration. All writes share the CLI sync lock."""
+
+import json
+import os
+import plistlib
+import re
+import sqlite3
+import subprocess
+import tempfile
+import time
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+
+import desk
+import desktop
+import origins
+import pictures
+import sources
+
+
+def backups(directory):
+    root = directory / "backups"
+    if root.is_symlink():
+        raise ValueError("备份目录不能为符号链接")
+    return sorted(
+        (
+            p.name
+            for p in root.glob("archive-*.sqlite3")
+            if p.is_file()
+            and not p.is_symlink()
+            and re.fullmatch(r"archive-\d{8}-\d{6}-\d+\.sqlite3", p.name)
+        ),
+        reverse=True,
+    )
+
+
+def schedule():
+    if not desk.AGENT.exists():
+        return {"enabled": False, "loaded": False, "time": "00:00"}
+    spec = plistlib.loads(desk.AGENT.read_bytes())["StartCalendarInterval"]
+    loaded = (
+        desktop.windows_task(desk.AGENT, "Query")
+        if desktop.WINDOWS
+        else (
+            subprocess.run(
+                ["launchctl", "print", f"gui/{os.getuid()}/{desk.LABEL}"],
+                capture_output=True,
+                check=False,
+            ).returncode
+            == 0
+        )
+    )
+    return {
+        "enabled": True,
+        "loaded": loaded,
+        "time": f"{spec['Hour']:02d}:{spec['Minute']:02d}",
+    }
+
+
+def ready(db):
+    return bool(
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='bin_tasks'"
+        ).fetchone()
+    )
+
+
+def overview(db, path):
+    active = ready(db)
+    return {
+        "automatic": [r[0] for r in db.execute("SELECT source FROM auto_clients")]
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='auto_clients'"
+        ).fetchone()
+        else [],
+        "sessions": db.execute("SELECT count(*) FROM tasks").fetchone()[0],
+        "messages": db.execute("SELECT count(*) FROM entries").fetchone()[0],
+        "directory": str(path.parent),
+        "size": path.stat().st_size,
+        "trash": db.execute("SELECT count(*) FROM bin_tasks").fetchone()[0]
+        if active
+        else 0,
+        "excluded": [
+            x[0] for x in db.execute("SELECT project FROM excluded ORDER BY project")
+        ]
+        if active
+        else [],
+        "logs": [
+            dict(r)
+            for r in db.execute("SELECT * FROM sync_log ORDER BY rowid DESC LIMIT 30")
+        ]
+        if active
+        else [],
+        "backups": backups(path.parent),
+        "schedule": schedule(),
+    }
+
+
+def backup(db, directory):
+    backups(directory)
+    root = directory / "backups"
+    root.mkdir(exist_ok=True, mode=0o700)
+    path = root / (
+        time.strftime("archive-%Y%m%d-%H%M%S-") + str(time.time_ns()) + ".sqlite3"
+    )
+    with closing(sqlite3.connect(path)) as copy:
+        db.backup(copy)
+    return path.name
+
+
+def restore(db, directory, name):
+    if name not in backups(directory):
+        raise ValueError("请选择已有备份")
+    path = directory / "backups" / name
+    db.execute("ATTACH DATABASE ? AS snapshot", (path.as_uri() + "?mode=ro",))
+    if (
+        db.execute("PRAGMA snapshot.application_id").fetchone()[0] != 1095910212
+        or db.execute("PRAGMA snapshot.quick_check").fetchone()[0] != "ok"
+    ):
+        raise ValueError("备份格式或完整性检查失败")
+    backup(db, directory)
+    # Keep current tombstones. An older snapshot must never resurrect a deleted source.
+    with db:
+        db.execute("INSERT OR IGNORE INTO deleted SELECT id FROM snapshot.deleted")
+        for table in ("tasks", "entries", "bin_tasks", "bin_entries", "selected"):
+            db.execute(f"DELETE FROM {table}")
+            db.execute(
+                f"INSERT INTO {table} SELECT * FROM snapshot.{table} WHERE id NOT IN (SELECT id FROM deleted)"
+            )
+        # Old backups have no labels. Preserve the current automatic opt-ins and source checkpoints.
+        if db.execute(
+            "SELECT 1 FROM snapshot.sqlite_master WHERE name='labels'"
+        ).fetchone():
+            db.execute("DELETE FROM labels")
+            db.execute(
+                "INSERT INTO labels SELECT * FROM snapshot.labels WHERE id NOT IN (SELECT id FROM deleted)"
+            )
+        if db.execute(
+            "SELECT 1 FROM snapshot.sqlite_master WHERE name='project_aliases'"
+        ).fetchone():
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS main.project_aliases(alias TEXT PRIMARY KEY, project TEXT)"
+            )
+            db.execute("DELETE FROM main.project_aliases")
+            db.execute(
+                "INSERT INTO main.project_aliases SELECT alias,project FROM snapshot.project_aliases"
+            )
+        db.execute("DELETE FROM excluded")
+        db.execute("INSERT INTO excluded SELECT * FROM snapshot.excluded")
+
+
+def batch(db, path, body):
+    action = body["action"]
+    rows = body["rows"]
+    if (
+        not isinstance(rows, list)
+        or not rows
+        or any(
+            not isinstance(r, dict)
+            or not isinstance(r.get("id"), str)
+            or not isinstance(r.get("signature"), str)
+            for r in rows
+        )
+    ):
+        raise ValueError("请选择至少一条会话")
+    if len({r["id"] for r in rows}) != len(rows):
+        raise ValueError("会话重复")
+    if action == "delete" and body.get("confirm") != f"删除 {len(rows)}":
+        raise ValueError("请确认删除本地来源")
+    prefix = "bin_" if body.get("trash") is True else ""
+    errors = []
+    for item in rows:
+        uid = item["id"]
+        try:
+            row = db.execute(
+                f"SELECT * FROM {prefix}tasks WHERE id=? AND signature=?",
+                (uid, item["signature"]),
+            ).fetchone()
+            if not row:
+                raise ValueError("记录已变化，请刷新后重试")
+            if action in ("delete", "unarchive"):
+                origins.change(path, row, action == "delete", path.parent, prefix)
+            else:
+                dest = "bin_" if action == "trash" else ""
+                if prefix == dest:
+                    raise ValueError("记录状态不符")
+                with db:
+                    for table in ("tasks", "entries"):
+                        db.execute(
+                            f"INSERT INTO {dest}{table} SELECT * FROM {prefix}{table} WHERE id=?",
+                            (uid,),
+                        )
+                        db.execute(f"DELETE FROM {prefix}{table} WHERE id=?", (uid,))
+        except sources.ERRORS as exc:
+            errors.append({"id": uid, "reason": str(exc)[:200]})
+    desk.retrieval.refresh(db)
+    return {
+        "message": f"成功 {len(rows) - len(errors)} 条，失败 {len(errors)} 条",
+        "failed": errors,
+    }
+
+
+MODES = ("system", "light", "dark")
+ACCENTS = ("ink", "blue", "green", "violet", "rust", "rose")
+
+
+def appearance():
+    # Old preferences are browser-only. Leave their cookie untouched until a shared value is set.
+    path = desk.SUPPORT / "appearance.json"
+    if path.is_file() and not path.is_symlink():
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if (
+            isinstance(value, dict)
+            and value.get("mode") in MODES
+            and value.get("accent") in ACCENTS
+        ):
+            return {"mode": value["mode"], "accent": value["accent"], "shared": True}
+    return {"mode": "system", "accent": "ink", "shared": False}
+
+
+def execute(path, body):
+    if not isinstance(body, dict) or not isinstance(body.get("action"), str):
+        raise TypeError("无效操作")
+    action = body["action"]
+    if action == "update":
+        import upgrade
+
+        return {"message": upgrade.update()}
+    with (desk.SUPPORT / "sync.lock").open("a") as lock:
+        desktop.lock_file(lock)
+        if path.is_symlink() or path.parent != Path(
+            json.loads(desk.CONFIG.read_text(encoding="utf-8"))["directory"]
+        ):
+            raise ValueError("知识库已切换，请重启服务")
+        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            if db.execute("PRAGMA application_id").fetchone()[0] != 1095910212:
+                raise ValueError("无效索引")
+            if action == "appearance":
+                if body["mode"] not in MODES or body["accent"] not in ACCENTS:
+                    raise ValueError("无效外观设置")
+                pref = desk.SUPPORT / "appearance.json"
+                with tempfile.NamedTemporaryFile(
+                    "w", dir=desk.SUPPORT, delete=False, encoding="utf-8"
+                ) as tmp:
+                    json.dump({"mode": body["mode"], "accent": body["accent"]}, tmp)
+                os.replace(tmp.name, pref)
+                return {"message": "已保存外观", **appearance()}
+            if action == "open-directory":
+                # Only open the verified library directory, never a path from the browser.
+                if desktop.WINDOWS:
+                    os.startfile(str(path.parent))
+                    return {"message": "已在文件资源管理器中打开知识库文件夹"}
+                result = subprocess.run(
+                    ["/usr/bin/open", str(path.parent)],
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
+                if result.returncode:
+                    raise ValueError("无法打开知识库文件夹，请在访达中前往所示路径")
+                return {"message": "已在访达中打开知识库文件夹"}
+            desk.schema(db)
+            if action in ("dismiss", "reinstate", "purge"):
+                return change_candidates(db, path, body)
+            if action == "remove-images":
+                return pictures.remove_invalid(db, body["images"])
+            if action == "clients":
+                desk.connect_clients(db, body["clients"])
+                return {
+                    "message": "已保存客户端。同步时将按所选范围更新，已收录的会话保留。"
+                }
+            if action == "automatic":
+                desk.automatic(db, path.parent, body["source"], body["enabled"])
+                return {
+                    "message": "已开启后续自动收录"
+                    if body["enabled"]
+                    else "已关闭自动收录，已收录会话仍会同步"
+                }
+            if action == "collect":
+                ids = body["ids"]
+                if (
+                    not isinstance(ids, list)
+                    or not 1 <= len(ids) <= 500
+                    or any(not isinstance(uid, str) for uid in ids)
+                    or len(ids) != len(set(ids))
+                ):
+                    raise ValueError("请选择 1 至 500 个不同会话")
+                choices = {}
+                for item in sources.discover(
+                    path.parent, [], allowed=sources.connections(db)[0]
+                ):
+                    if item["id"] in ids and item["source"] in sources.BUILTINS:
+                        choices.setdefault(item["id"], []).append(item)
+                excluded = {r[0] for r in db.execute("SELECT project FROM excluded")}
+                failed = []
+                for uid in ids:
+                    try:
+                        rows = choices.get(uid, [])
+                        if (
+                            len(rows) != 1
+                            or rows[0]["project"] in excluded
+                            or db.execute(
+                                "SELECT id FROM tasks WHERE id=? UNION SELECT id FROM bin_tasks WHERE id=? UNION SELECT id FROM deleted WHERE id=? UNION SELECT id FROM dismissed WHERE id=?",
+                                (uid, uid, uid, uid),
+                            ).fetchone()
+                        ):
+                            raise ValueError("来源已变化、已收录或已排除")
+                        if not desk.update_session(
+                            db, rows[0], time.time(), excluded=excluded
+                        ):
+                            raise ValueError("项目已排除")
+                    except sources.ERRORS as exc:
+                        failed.append({"id": uid, "reason": str(exc)[:120]})
+                desk.retrieval.refresh(db)
+                return {
+                    "message": f"已收录 {len(ids) - len(failed)} 条，失败 {len(failed)} 条",
+                    "failed": failed,
+                }
+            if action == "label":
+                uid = body["id"]
+                key = body["field"]
+                value = body["value"]
+                if key == "alias" and isinstance(value, str) and len(value) <= 120:
+                    value = value.strip() or None
+                elif key not in ("pinned", "starred") or type(value) is not bool:
+                    raise ValueError("标记或名称无效")
+                with db:
+                    if not db.execute(
+                        "SELECT 1 FROM tasks WHERE id=? AND signature=?",
+                        (uid, body["signature"]),
+                    ).fetchone():
+                        raise ValueError("会话已变化，请刷新")
+                    db.execute("INSERT OR IGNORE INTO labels(id) VALUES(?)", (uid,))
+                    db.execute(f"UPDATE labels SET {key}=? WHERE id=?", (value, uid))
+                return {"message": "已保存"}
+            if action in ("trash", "recover", "delete", "unarchive"):
+                return batch(db, path, body)
+            if action == "sync":
+                result = desk.sync(db, path.parent, SimpleNamespace(cmd="sync"))
+                added = result["added"]
+                updated = result["refreshed"] - added
+                return {
+                    "message": f"新增 {added} 条，更新 {updated} 条，待处理 {len(result['pending'])} 条"
+                }
+            if action == "schedule":
+                if type(body["enabled"]) is not bool or not re.fullmatch(
+                    r"(?:[01]\d|2[0-3]):[0-5]\d", body["time"]
+                ):
+                    raise ValueError("定时参数错误")
+                desk.watch(body["enabled"], *map(int, body["time"].split(":")))
+                if schedule()["loaded"] != body["enabled"]:
+                    raise ValueError("后台任务未正确加载")
+            elif action in ("exclude", "include"):
+                projects = body.get("projects", [body.get("project")])
+                if (
+                    not isinstance(projects, list)
+                    or not projects
+                    or any(not isinstance(project, str) for project in projects)
+                ):
+                    raise ValueError("项目参数错误")
+                with db:
+                    for project in projects:
+                        if action == "include":
+                            db.execute(
+                                "DELETE FROM excluded WHERE project=?", (project,)
+                            )
+                        elif db.execute(
+                            "SELECT 1 FROM tasks WHERE coalesce(project,'')=?",
+                            (project,),
+                        ).fetchone():
+                            db.execute(
+                                "INSERT OR IGNORE INTO excluded VALUES(?)", (project,)
+                            )
+                        else:
+                            raise ValueError("项目不存在")
+            elif action == "backup":
+                return {"message": "已备份至 backups/" + backup(db, path.parent)}
+            elif action == "restore" and body.get("confirm") == "恢复":
+                restore(db, path.parent, body["name"])
+                desk.retrieval.refresh(db)
+            else:
+                raise ValueError("操作无效或未确认")
+    return {"message": "操作完成"}
+
+
+def change_candidates(db, path, body):
+    action = body["action"]
+    rows = body["rows"]
+    if (
+        not isinstance(rows, list)
+        or not rows
+        or any(
+            not isinstance(r, dict)
+            or not isinstance(r.get("id"), str)
+            or not isinstance(r.get("signature"), str)
+            for r in rows
+        )
+    ):
+        raise ValueError("请选择候选会话")
+    targets = {r["id"]: r["signature"] for r in rows}
+    clients = {uid.split(":", 1)[0] for uid in targets}
+    if (
+        len(targets) != len(rows)
+        or len(clients) != 1
+        or not clients <= sources.connections(db)[0] - {"codex"}
+    ):
+        raise ValueError("请在已接入的同一客户端内选择不同会话")
+    if action == "purge" and body.get("confirm") != f"删除来源 {len(rows)}":
+        raise ValueError("请确认删除候选来源")
+    errors = []
+    matches = {}
+    for item in sources.discover(path.parent, errors, only=next(iter(clients))):
+        if item["id"] in targets:
+            matches.setdefault(item["id"], []).append(item)
+    blocked = {
+        r[0]
+        for r in db.execute(
+            "SELECT id FROM tasks UNION SELECT id FROM bin_tasks UNION SELECT id FROM deleted UNION SELECT id FROM selected"
+        )
+    }
+    excluded = {r[0] for r in db.execute("SELECT project FROM excluded")}
+    dismissed = {r[0] for r in db.execute("SELECT id FROM dismissed")}
+    failed = []
+    for uid, signature in targets.items():
+        try:
+            items = matches.get(uid, [])
+            if (
+                len(items) != 1
+                or uid in blocked
+                or items[0]["project"] in excluded
+                or (uid in dismissed) != (action == "reinstate")
+            ):
+                raise ValueError("候选状态已变化，请刷新后核对")
+            item = items[0]
+            if action == "purge":
+                if (
+                    errors
+                    or not signature
+                    or sources.candidate_stamp(item) != signature
+                ):
+                    raise ValueError("来源已变化或扫描不完整，请重新核对")
+                origins.change(
+                    path,
+                    {"id": uid, "signature": signature},
+                    True,
+                    path.parent,
+                    "",
+                    candidate=item,
+                )
+            else:
+                with db:
+                    if action == "dismiss":
+                        db.execute("INSERT INTO dismissed VALUES(?)", (uid,))
+                    else:
+                        db.execute("DELETE FROM dismissed WHERE id=?", (uid,))
+        except sources.ERRORS as exc:
+            failed.append({"id": uid, "reason": str(exc)[:120]})
+    return {
+        "message": f"成功 {len(rows) - len(failed)} 条，失败 {len(failed)} 条",
+        "failed": failed,
+    }

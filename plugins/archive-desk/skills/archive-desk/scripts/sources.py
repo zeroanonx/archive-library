@@ -1,16 +1,27 @@
 """Read local session metadata first. Read conversation text only for selected sessions."""
 
+import hashlib
 import json
 import re
 import shutil
 import sqlite3
 import subprocess
 from contextlib import closing, contextmanager
+from itertools import chain
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
+from urllib.request import url2pathname
+
+import clients as catalog
+import desktop
+import transcripts
 
 HOME = Path.home()
-CURSOR = HOME / "Library/Application Support/Cursor/User"
+CURSOR = (
+    desktop.ROAMING / "Cursor/User"
+    if desktop.WINDOWS
+    else HOME / "Library/Application Support/Cursor/User"
+)
 OPEN = HOME / ".local/share/opencode/opencode.db"
 ERRORS = (
     OSError,
@@ -22,7 +33,8 @@ ERRORS = (
     OverflowError,
     subprocess.SubprocessError,
 )
-BUILTINS = {"cursor", "claude", "workbuddy", "dsh", "opencode", "codex"}
+LEGACY = {"cursor", "claude", "workbuddy", "dsh", "opencode", "codex"}
+BUILTINS = LEGACY | catalog.EXTRA.keys()
 
 
 def readonly(path):
@@ -119,7 +131,7 @@ def cursor_sessions(errors):
                 continue
             workspace = db.with_name("workspace.json")
             folder = (
-                json.loads(workspace.read_text()).get("folder", "")
+                json.loads(workspace.read_text(encoding="utf-8")).get("folder", "")
                 if workspace.exists()
                 else ""
             )
@@ -135,7 +147,7 @@ def cursor_sessions(errors):
                     "cursor",
                     uid,
                     path,
-                    unquote(urlparse(folder).path) or old.get("project"),
+                    url2pathname(urlparse(folder).path) or old.get("project"),
                     x.get("createdAt"),
                     x.get("archivedAt"),
                     x.get("name"),
@@ -144,6 +156,9 @@ def cursor_sessions(errors):
                     x.get("archivedAt") and archived is None
                 )
                 item["confirmed"] = archived is not None
+                # Keep the trusted discovery path for batch actions, not a path supplied by the UI.
+                item["workspace"] = str(db)
+                item["ambiguous"] = bool(old.get("workspace"))
                 item["updated"] = x.get("lastUpdatedAt")
                 items[item["id"]] = item
         except ERRORS as exc:
@@ -151,19 +166,63 @@ def cursor_sessions(errors):
     yield from items.values()
 
 
-def discover(directory, errors, only=None, selected=None):
-    if only in (None, "cursor"):
+def detect(root):
+    return catalog.report(HOME, root, CURSOR, OPEN, None, None, local=True)["detected"]
+
+
+def connections(db):
+    # Legacy libraries keep their existing discovery policy until the first explicit save.
+    if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='client_access'"
+    ).fetchone():
+        row = db.execute(
+            "SELECT clients, pending FROM client_access WHERE id=1"
+        ).fetchone()
+        if row:
+            return set(json.loads(row[0])), bool(row[1])
+    return LEGACY, False
+
+
+def discover(directory, errors, only=None, selected=None, allowed=BUILTINS):
+    for source in catalog.EXTRA:
+        if source not in allowed or only and only != source:
+            continue
+        if selected is not None and not any(
+            uid.startswith(source + ":") for uid in selected
+        ):
+            continue
+        for path in catalog.paths(HOME, directory, source):
+            # Different editors and workspaces can reuse filenames.
+            key = hashlib.sha256(str(path).encode()).hexdigest()[:24]
+            if selected is not None and source + ":" + key not in selected:
+                continue
+            project = (
+                path.parent.parent.name
+                if path.parent.name in ("chats", "chatSessions")
+                else path.parent.name
+            )
+            title = (
+                path.parent.name
+                if path.name in ("events.jsonl", "api_conversation_history.json")
+                else path.stem
+            )
+            yield dict(
+                session(source, key, path, project, title=title), reader="transcript"
+            )
+    if "cursor" in allowed and only in (None, "cursor"):
         yield from cursor_sessions(errors)
     for source, root, pattern in (
         ("claude", ".claude/projects", "*/*.jsonl"),
         ("workbuddy", ".workbuddy-ai/projects", "*/*.jsonl"),
         ("dsh", ".dsh/sessions", "*/*/session.*.jsonl.zstd"),
     ):
-        if only in (None, source) and (
-            selected is None or any(k.startswith(source + ":") for k in selected)
+        if (
+            source in allowed
+            and only in (None, source)
+            and (selected is None or any(k.startswith(source + ":") for k in selected))
         ):
             yield from files(source, HOME / root, pattern, errors, selected)
-    if only in (None, "opencode") and OPEN.exists():
+    if "opencode" in allowed and only in (None, "opencode") and OPEN.exists():
         try:
             with closing(readonly(OPEN)) as conn:
                 for key, cwd, title, created, updated, archived in conn.execute(
@@ -190,7 +249,7 @@ def discover(directory, errors, only=None, selected=None):
         if only and only != source:
             continue
         if (
-            source in BUILTINS
+            source in LEGACY
             or not re.fullmatch(r"[a-z][a-z0-9_-]*", source)
             or path.resolve() != path
             or not path.is_file()
@@ -216,6 +275,9 @@ def text(content):
 
 
 def records(item):
+    if item.get("reader") == "transcript":
+        yield from transcripts.records(item)
+        return
     source, key = item["id"].split(":", 1)
     path = Path(item["file"])
     if source == "opencode":
@@ -302,3 +364,79 @@ def records(item):
                     .strip()
                 )
             yield line, x.get("timestamp"), role, body
+
+
+def position(item):
+    """Count source rows without fetching conversation bodies into the index."""
+    path = Path(item["file"])
+    key = item["id"].split(":", 1)[1]
+    if item.get("reader") == "transcript":
+        return max((r[0] for r in transcripts.records(item)), default=0)
+    if item["source"] == "opencode":
+        with closing(readonly(path)) as conn:
+            return conn.execute(
+                "SELECT count(*) FROM part WHERE session_id=?", (key,)
+            ).fetchone()[0]
+    if path.suffix == ".vscdb":
+        with closing(readonly(path)) as conn:
+            row = conn.execute(
+                """
+                SELECT max(coalesce(json_array_length(value,'$.fullConversationHeadersOnly'),0),
+                           coalesce(json_array_length(value,'$.conversation'),0))
+                FROM cursorDiskKV WHERE key=?""",
+                ("composerData:" + key,),
+            ).fetchone()
+        return row[0] if row else 0
+    with stream(path) as f:
+        return sum(1 for _ in f)
+
+
+def cursor_version(db, key, *, attached=False):
+    """Fingerprint exactly the composer and bubbles affected by a Cursor deletion."""
+    table = "origin.cursorDiskKV" if attached else "cursorDiskKV"
+    digest = hashlib.sha256()
+    composer = "composerData:" + key
+    # Stream the indexed range separately so SQLite need not sort large message bodies.
+    fields = f"SELECT key,typeof(value),CAST(value AS BLOB) FROM {table}"
+    header = db.execute(fields + " WHERE key=?", (composer,)).fetchone()
+    if not header or header[2] is None:
+        raise ValueError("缺失 Cursor 会话")
+    bubbles = db.execute(
+        fields + " WHERE key>=? AND key<? ORDER BY key",
+        (f"bubbleId:{key}:", f"bubbleId:{key};"),
+    )
+    for name, kind, value in chain((header,), bubbles):
+        # Cursor can retain NULL bubble keys. Include the type to distinguish empty values.
+        for raw in (name.encode(), kind.encode(), value or b""):
+            digest.update(len(raw).to_bytes(8, "big"))
+            digest.update(raw)
+    return "cursor-v1:" + digest.hexdigest()
+
+
+def archive_version(item):
+    path = Path(item["file"])
+    if item["source"] == "cursor" and path.suffix == ".vscdb":
+        with closing(readonly(path)) as conn:
+            return cursor_version(conn, item["id"].split(":", 1)[1])
+    return item["signature"] or stamp(path)
+
+
+def candidate_stamp(item):
+    """Use per-session metadata for shared stores, not the mtime changed by other deletions."""
+    path = Path(item["file"])
+    if path.suffix == ".vscdb":
+        version = position(item) if path.exists() else None
+    else:
+        version = item["signature"] or stamp(path)
+    payload = [
+        item["id"],
+        str(path),
+        item["project"],
+        item["title"],
+        item.get("updated"),
+        item.get("archived"),
+        item.get("native"),
+        item.get("workspace"),
+        version,
+    ]
+    return hashlib.sha256(json.dumps(payload).encode()).hexdigest()

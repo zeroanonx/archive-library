@@ -1,24 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="archive-desk">
-  <defs>
-    <linearGradient id="night" x2=".7" y2="1">
-      <stop stop-color="#26346B"/><stop offset="1" stop-color="#10142C"/>
-    </linearGradient>
-    <linearGradient id="box" x2=".25" y2="1">
-      <stop stop-color="#93F8ED"/><stop offset="1" stop-color="#20BDBF"/>
-    </linearGradient>
-    <linearGradient id="ribbon" x2="0" y2="1">
-      <stop stop-color="#FFE594"/><stop offset="1" stop-color="#FF934C"/>
-    </linearGradient>
-  </defs>
-  <rect x="4" y="4" width="248" height="248" rx="58" fill="url(#night)"/>
-  <g transform="rotate(-9 125 110)">
-    <rect x="54" y="51" width="138" height="119" rx="16" fill="#7E86FF"/>
-    <rect x="58" y="66" width="138" height="119" rx="16" fill="#C6D3FF"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72" width="256" height="256" role="img" aria-label="Archive Desk">
+  <rect width="72" height="72" rx="23" fill="#292929"/>
+  <g fill="none" stroke="#fff" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round">
+    <rect x="18.5" y="20.5" width="35" height="8.75" rx="1.5"/>
+    <path d="M22.5 29.25V49a3 3 0 0 0 3 3h21a3 3 0 0 0 3-3V29.25M32.5 36h7"/>
   </g>
-  <rect x="55" y="79" width="146" height="108" rx="14" fill="#F8FAFF"/>
-  <path fill="#087784" d="M37 117h182l-9 78q-2 19-22 19H68q-20 0-22-19Z"/>
-  <path fill="url(#box)" d="M37 117h182l-10 72q-2 17-21 17H68q-19 0-21-17Z"/>
-  <rect x="28" y="102" width="200" height="33" rx="11" fill="#ACFFF4"/>
-  <rect x="76" y="153" width="54" height="13" rx="6.5" fill="#123554"/>
-  <path fill="url(#ribbon)" d="M149 102h37v75l-18.5-13-18.5 13Z"/>
 </svg>

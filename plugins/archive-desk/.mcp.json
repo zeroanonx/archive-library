@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "archive-desk": {
+      "command": "python3",
+      "args": [
+        "-X",
+        "utf8",
+        "./skills/archive-desk/scripts/mcp_server.py",
+        "--full"
+      ],
+      "cwd": "./"
+    }
+  }
+}

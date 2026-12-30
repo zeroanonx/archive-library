@@ -1,0 +1,213 @@
+"""Local manager for the current Archive Desk index."""
+
+import json
+import secrets
+import sqlite3
+import webbrowser
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import collection
+import desk
+import manage
+import pictures
+import sources
+
+WEB = Path(__file__).resolve().parents[1] / "web" / "out"
+
+
+def query(db, route, params, name):
+    """Keep message bodies out of list responses and bind all search values."""
+    db.row_factory = sqlite3.Row
+    if route == "/library":
+        projects = db.execute(
+            "SELECT coalesce(project,'') path,count(*) n FROM tasks GROUP BY 1 ORDER BY n DESC,path"
+        )
+        clients, pending = sources.connections(db)
+        return {
+            "name": name,
+            "projects": [dict(row) for row in projects],
+            "clients": sorted(clients),
+            "chooseClients": pending,
+        }
+    if route == "/clients":
+        clients, pending = sources.connections(db)
+        report = desk.detection(local=params.get("mode") == "local")
+        # Legacy entries are not proof an app is currently installed.
+        if clients is sources.LEGACY:
+            clients = clients.intersection(report["detected"])
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='auto_clients'"
+            ).fetchone():
+                clients.update(
+                    r[0] for r in db.execute("SELECT source FROM auto_clients")
+                )
+        return {**report, "connected": sorted(clients), "pending": pending}
+    if route == "/sessions":
+        trash = params.get("trash") == "1"
+        if trash and not manage.ready(db):
+            return []
+        return collection.sessions(db, params)
+    if route == "/inspect":
+        return collection.inspect_archive(db, params["kind"])
+    if route == "/pictures":
+        try:
+            return pictures.manifest(db, params["id"])
+        except sources.ERRORS:
+            return None
+    if route == "/messages":
+        return pictures.messages(db, params["id"])
+    raise KeyError(route)
+
+
+class Handler(BaseHTTPRequestHandler):
+    # Let in-flight writes finish when closing the CLI, without hanging on idle sockets.
+    timeout = 5
+
+    def log_message(self, *args):
+        # Search terms and session IDs must stay out of access logs.
+        pass
+
+    def send(self, status, body=b"", mime="text/plain"):
+        nonce = secrets.token_urlsafe(16)
+        if mime == "text/html":
+            # Allow only bootstrap scripts emitted by the local Next build.
+            body = body.replace(b"<script", f'<script nonce="{nonce}"'.encode())
+        self.send_response(status)
+        if mime == "text/html":
+            pref = manage.appearance()
+            if pref["shared"]:
+                self.send_header(
+                    "Set-Cookie",
+                    f"archiveDeskAppearance={pref['mode']}-{pref['accent']}; Path=/; Max-Age=31536000; SameSite=Strict",
+                )
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header(
+            "Content-Security-Policy",
+            f"default-src 'none'; script-src 'self' 'nonce-{nonce}'; style-src 'self'; img-src blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        )
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        host = f"127.0.0.1:{self.server.server_port}"
+        if (
+            self.path != "/manage"
+            or self.headers.get("Host") != host
+            or self.headers.get("Origin") != "http://" + host
+            or self.headers.get("Authorization") != "Bearer " + self.server.token
+            or self.headers.get_content_type() != "application/json"
+        ):
+            return self.send(403)
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            # Bound the payload by bytes, without truncating a confirmed selection to 500 IDs.
+            if not 0 < size <= 4 * 1024 * 1024:
+                return self.send(400)
+            payload = json.loads(self.rfile.read(size))
+            result = manage.execute(self.server.database, payload)
+            status = 200
+        except sources.ERRORS as exc:
+            status = 409
+            result = {
+                "message": "已有操作正在执行，请稍后重试"
+                if isinstance(exc, BlockingIOError)
+                else str(exc)[:200]
+            }
+        self.send(
+            status, json.dumps(result, ensure_ascii=False).encode(), "application/json"
+        )
+
+    def do_GET(self):
+        server = self.server
+        if self.headers.get("Host") != f"127.0.0.1:{server.server_port}":
+            return self.send(403)
+        url = urlsplit(self.path)
+        if url.path == "/":
+            return self.send(200, (WEB / "index.html").read_bytes(), "text/html")
+        if url.path.startswith("/_next/static/"):
+            asset = (WEB / url.path[1:]).resolve()
+            if not asset.is_relative_to(WEB / "_next/static") or not asset.is_file():
+                return self.send(404)
+            mime = {".js": "text/javascript", ".css": "text/css"}.get(asset.suffix)
+            if not mime:
+                return self.send(404)
+            return self.send(200, asset.read_bytes(), mime)
+        if self.headers.get("Authorization") != "Bearer " + server.token:
+            return self.send(403)
+        try:
+            params = {
+                k: v[0] for k, v in parse_qs(url.query, keep_blank_values=True).items()
+            }
+            with closing(sources.readonly(server.database)) as db:
+                db.row_factory = sqlite3.Row
+                if url.path == "/export":
+                    try:
+                        data, mime = collection.export(db, params)
+                    except ValueError as exc:
+                        return self.send(409, str(exc).encode(), "text/plain")
+                    return self.send(200, data, mime)
+                if url.path == "/candidates":
+                    return self.send(
+                        200,
+                        json.dumps(
+                            collection.candidates(db, server.database.parent),
+                            ensure_ascii=False,
+                        ).encode(),
+                        "application/json",
+                    )
+                if url.path == "/picture":
+                    try:
+                        data, mime = pictures.get(db, params)
+                    except sources.ERRORS:
+                        return self.send(204)
+                    return self.send(200, data, mime)
+                result = (
+                    manage.overview(db, server.database)
+                    if url.path == "/overview"
+                    else query(db, url.path, params, server.library)
+                )
+            self.send(
+                200, json.dumps(result, ensure_ascii=False).encode(), "application/json"
+            )
+        except KeyError:
+            self.send(404)
+        except sources.ERRORS:
+            self.send(503)
+
+
+def create_server(path, name):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("请选择有效的本地归档索引")
+    with closing(sources.readonly(path)) as db:
+        if db.execute("PRAGMA application_id").fetchone()[0] != 1095910212:
+            raise ValueError("索引不属于 Archive Desk")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = False
+    server.token = secrets.token_urlsafe(32)
+    server.database = path
+    server.library = name
+    return server
+
+
+def serve(path, name):
+    if not (WEB / "index.html").is_file():
+        raise SystemExit(f"请先进入 {WEB.parent} 执行 pnpm install 和 pnpm build")
+    try:
+        server = create_server(path, name)
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        raise SystemExit(str(exc)) from exc
+    with server:
+        url = f"http://127.0.0.1:{server.server_port}/#{server.token}"
+        print("本机归档管理 · 请勿分享此临时链接 · Ctrl+C 停止", url, flush=True)
+        webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass

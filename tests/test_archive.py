@@ -23,7 +23,20 @@ class ArchiveTest(unittest.TestCase):
             os.environ, HOME=str(self.home), CODEX_HOME=str(self.home / ".codex")
         )
         self.library = self.home / "library"
-        self.cli("setup", "--name", "test", "--directory", self.library)
+        self.cli(
+            "setup",
+            "--name",
+            "test",
+            "--directory",
+            self.library,
+            "--clients",
+            "codex",
+            "cursor",
+            "claude",
+            "workbuddy",
+            "dsh",
+            "opencode",
+        )
 
     def cli(self, *args):
         return json.loads(
@@ -204,3 +217,22 @@ class ArchiveTest(unittest.TestCase):
         self.assertEqual(json.loads(replies[2]["content"][0]["text"])["total"], 1)
         path.unlink()
         self.assertEqual(self.cli("sync")["indexed"], 0)
+
+    def test_first_launch_detection(self):
+        self.write(
+            ".claude/projects/demo/test.jsonl",
+            {"type": "user", "message": {"role": "user", "content": "test"}},
+        )
+        config = self.home / "Library/Application Support/ArchiveDesk/library.json"
+        config.unlink()
+        self.assertEqual(self.cli("status")["detected"], ["claude"])
+        new = self.home / "fresh"
+        result = self.cli("setup", "--name", "fresh", "--directory", new)
+        self.assertTrue(result["choose_clients"])
+        self.assertEqual(result["clients"], [])
+        result = self.cli(
+            "setup", "--name", "fresh", "--directory", new, "--clients", "claude"
+        )
+        self.assertEqual(result["clients"], ["claude"])
+        self.assertFalse(result["choose_clients"])
+        self.assertEqual(result["indexed"], 0)

@@ -1,12 +1,13 @@
 {
   "name": "archive-desk",
   "version": "1.1.0",
-  "description": "统一检索 Codex、Cursor、Claude Code、WorkBuddy、DSH、OpenCode 和外部 JSONL 归档。",
+  "description": "通过本地 MCP 检测客户端、管理归档、检索需求与源码、导出会话并配置同步。",
   "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "archive-desk",
-    "shortDescription": "跨工具检索本地 AI 归档、任务和代码",
-    "longDescription": "统一检索 Codex、Cursor、Claude Code、WorkBuddy、DSH、OpenCode 和外部 JSONL 归档。",
+    "shortDescription": "通过 MCP 管理和检索本地 AI 归档",
+    "longDescription": "通过本地 MCP 检测客户端、管理归档、检索需求与源码、导出会话并配置同步。",
     "category": "Productivity",
     "capabilities": [
       "Read",
@@ -19,6 +20,6 @@
     ],
     "logo": "./assets/archive.svg",
     "composerIcon": "./assets/archive.svg",
-    "brandColor": "#087784"
+    "brandColor": "#292929"
   }
 }
