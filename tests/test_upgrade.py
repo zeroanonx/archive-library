@@ -20,6 +20,20 @@ import desk
 import upgrade
 
 
+class NoticeTest(unittest.TestCase):
+    @patch("upgrade.installed_version", return_value="1.2.0")
+    @patch("upgrade.latest")
+    def test_manual_and_background(self, latest, installed):
+        latest.return_value = "v1.2.0"
+        self.assertEqual(upgrade.check(manual=True), "已是最新版本 v1.2.0。")
+        self.assertEqual(upgrade.check(), "")
+        latest.return_value = "v1.1.9"
+        self.assertIn("高于最新正式版 v1.1.9", upgrade.check(manual=True))
+        self.assertEqual(upgrade.check(), "")
+        latest.return_value = "v1.10.0"
+        self.assertIn("有新版 v1.10.0", upgrade.check())
+
+
 class UpgradeTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

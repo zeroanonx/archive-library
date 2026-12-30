@@ -44,6 +44,60 @@ def sessions(db, params):
     return [dict(row) for row in rows]
 
 
+def review(db, rows, params):
+    """Surface evidence for human review. Length alone cannot determine value."""
+    skip, limit = params.get("skip", 0), params.get("limit", 30)
+    short = params.get("scope") != "all"
+    # Full audits read bodies only for this page. Five entries rule out a short chat.
+    total = 0 if short else len(rows)
+    result = []
+    for item in rows if short else rows[skip : skip + limit]:
+        marked = item["starred"] or item["pinned"] or item["alias"]
+        if short and marked:
+            continue
+        stats = db.execute(
+            """SELECT count(*) messages,count(CASE WHEN role='user' THEN 1 END) questions,
+                      count(CASE WHEN role='assistant' THEN 1 END) replies,
+                      coalesce(sum(length(body)),0) chars,min(line) first,max(line) last
+               FROM (SELECT role,body,line FROM entries WHERE id=? LIMIT ?)""",
+            (item["id"], 5 if short else -1),
+        ).fetchone()
+        item.update(stats)
+        extra = item["messages"] > item["questions"] + item["replies"]
+        brief = item["messages"] <= 4 and item["chars"] <= 240
+        if short:
+            if extra or not brief:
+                continue
+            total += 1
+            if not skip < total <= skip + limit:
+                continue
+        item["source"] = item["id"].partition(":")[0] if ":" in item["id"] else "codex"
+        item["samples"] = [
+            dict(entry)
+            for entry in db.execute(
+                """SELECT line,role,substr(body,1,120) excerpt FROM entries
+                WHERE id=? AND line IN (?,?) ORDER BY line""",
+                (item["id"], item.pop("first"), item.pop("last")),
+            )
+        ]
+        if marked:
+            reason = "用户已标记，建议保留"
+        elif extra:
+            reason = "有补丁或其他记录，建议保留"
+        elif not item["chars"]:
+            reason = "索引无正文，需核对来源"
+        elif not item["replies"]:
+            reason = "未见助手回复"
+        elif not item["questions"]:
+            reason = "未见用户提问"
+        elif brief:
+            reason = "简短对话，需核对是否有实质内容"
+        else:
+            reason = "待阅读全文"
+        result.append({**item, "reason": reason})
+    return {"total": total, "rows": result}
+
+
 def candidates(db, directory):
     errors = []
     dismissed = (

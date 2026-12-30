@@ -98,7 +98,7 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(spec["type"], "stdio")
         self.assertTrue((PLUGIN / spec["args"][-2]).is_file())
         tools = self.request("tools/list")["result"]["tools"]
-        self.assertEqual(len({t["name"] for t in tools}), 49)
+        self.assertEqual(len({t["name"] for t in tools}), 50)
         self.assertTrue(
             all(not t["inputSchema"]["additionalProperties"] for t in tools)
         )
@@ -119,6 +119,48 @@ class ProtocolTest(unittest.TestCase):
         self.assertIn(
             "error", self.request("tools/call", name="archive_sync", arguments={})
         )
+
+    def test_review_then_delete_selected(self):
+        self.setup_library()
+        project = self.root / ".claude/projects/demo"
+        project.mkdir(parents=True)
+        for name, text in [("a", "你好"), ("b", "测试"), ("c", "业务需求" * 80)]:
+            (project / (name + ".jsonl")).write_text(
+                json.dumps(
+                    {"type": "user", "message": {"role": "user", "content": text}}
+                )
+                + "\n"
+            )
+        ids = [r["id"] for r in self.call("candidates")["rows"]]
+        self.assertEqual(self.call("collect", ids=ids)["collected"], 3)
+        first = self.call("review", source="claude", limit=1)
+        self.assertEqual(first["total"], 2)
+        (row,) = first["rows"]
+        self.assertEqual(row["reason"], "未见助手回复")
+        self.assertIn(row["samples"][0]["excerpt"], ["你好", "测试"])
+        self.assertNotEqual(self.call("review", skip=1)["rows"][0]["id"], row["id"])
+        self.assertEqual(self.call("review", project="other")["total"], 0)
+        self.assertEqual(self.call("review", source="codex")["total"], 0)
+        self.assertEqual(self.call("review", end="1900-01-01")["total"], 0)
+        self.call("review", scope="delete", fail=True)
+        target = {k: row[k] for k in ("id", "signature")}
+        self.call("label", field="starred", value=True, **target)
+        self.assertEqual(self.call("review")["total"], 1)
+        self.assertEqual(self.call("review", scope="all")["total"], 3)
+        self.call("trash", rows=[target])
+        self.assertEqual(self.call("review", scope="all")["total"], 2)
+        other = self.call("review")["rows"][0]
+        rows = [{k: other[k] for k in ("id", "signature")}]
+        preview = self.call("delete", rows=rows)
+        self.assertEqual(preview["confirm"], "删除 1")
+        self.call(
+            "delete", rows=rows, confirm="删除 2", token=preview["token"], fail=True
+        )
+        self.assertEqual(len(list(project.glob("*.jsonl"))), 3)
+        self.assertEqual(self.confirmed("delete", rows=rows)["failed"], [])
+        self.assertEqual(len(list(project.glob("*.jsonl"))), 2)
+        self.assertEqual(self.call("review")["total"], 0)
+        self.assertEqual(self.call("sessions", trash=True)["total"], 1)
 
     def test_read_write(self):
         self.setup_library()

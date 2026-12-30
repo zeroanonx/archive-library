@@ -96,6 +96,18 @@ AI 会检查是否已有知识库。同一台电脑的同一账户只需建一�
 
 ### 检查与删除
 
+#### 让 AI 整理聊天和归档
+
+接入完整 MCP 后，可以直接对 AI 说：
+
+> 帮我检查整个知识库，把只有寒暄、误发、连通测试的会话按编号列出来。写明项目、客户端、日期和理由，有业务结论的短对话保留。先别删除。
+
+也可以限定范围，例如“只查 Cursor 上个月的短聊天”。默认初筛最多 4 条消息、合计不超过 240 字的纯对话，跳过收藏、置顶和改名的会话。全库模式涵盖所有已收录且未移入回收站的会话。当前 AI 会读取节选并复核候选原文，使用云端 AI 时请留意内容隐私。
+
+核对清单后可说“永久删除第 2、5 条，先给我看最终清单”。确认后会同时删除归档和本机来源。请核对最终清单，再按提示输入确认词。仅需隐藏时可改说“移入回收站”。
+
+#### 网页检查
+
 在「更多 → 归档工具」运行检查。检测本身不会删除任何记录。
 
 - **重复归档**按角色、顺序及去掉首尾空白后的文本比较，不比较附件。可逐条选择、全选本组或全选所有结果。「每组保留最新一条」只勾选较早归档的副本，时间相同时保留组内第一条。先核对项目、时间、ID 和附件。
@@ -296,7 +308,7 @@ archive-desk source --repo "/替换为你的项目根目录" --commit abcdef1
 | ---------------------- | ------------------------------------------------------------------------------------- |
 | 初始化、来源检测与接入 | info、setup、detect_plan、survey、detect、clients、connect、automatic                 |
 | 候选、收录和归档       | candidates、discover、collect、select、unselect、unarchive、dismiss、reinstate、purge |
-| 查询、源码和附件       | search、sessions、messages、library、source、pictures、picture、inspect               |
+| 查询、源码和附件       | search、sessions、messages、library、source、pictures、picture、inspect、review       |
 | 整理和项目管理         | label、trash、recover、delete、aliases、alias、exclude、include                       |
 | 导入、导出             | adapt、import、export                                                                 |
 | 同步、备份与恢复       | overview、sync、index、schedule、backup、restore                                      |
@@ -306,7 +318,7 @@ archive-desk source --repo "/替换为你的项目根目录" --commit abcdef1
 
 - 检测优先由当前 AI 完成。用 archive_detect_plan 取得规范，通过 archive_survey 提交。只有本地 MCP 且没有文件工具时用 archive_detect 的 local=true。
 - 修改接入范围前先用 archive_clients 查看现有选择，archive_connect 要传完整保留名单，遗漏的来源会停止同步并关闭自动收录。
-- 先用 archive_sessions 或 archive_candidates 核对对象。指定记录时沿用返回的 id 和 signature。分批查询可传 skip、limit。archive_unselect 只停止手动跟踪，archive_unarchive 可能修改原生归档。
+- 先用 archive_sessions 或 archive_candidates 核对对象。archive_review 提供短对话初筛和全库审阅（scope=all），支持 source、project、start、end，默认每页 30 条。指定记录时沿用返回的 id 和 signature。分批查询可传 skip、limit。archive_unselect 只停止手动跟踪，archive_unarchive 可能修改原生归档。
 - setup、import、unarchive、delete、purge、restore、update 首次调用只预览。确认对象和影响后在同一 MCP 连接重传相同参数，并附上返回的 token 和 confirm。凭据一次有效，五分钟过期。客户端负责取得用户授权，服务端校验参数、当前库和确认凭据。永久删除会影响本机来源，普通整理请使用回收站。
 - archive_adapt 可通过 fields 直接传字段映射。archive_export 将文件写入库内 downloads 目录并返回路径。外观设置保存在当前系统用户的 Archive Desk 配置目录，刷新网页后应用。旧浏览器 Cookie 在第一次共享设置前继续生效。
 

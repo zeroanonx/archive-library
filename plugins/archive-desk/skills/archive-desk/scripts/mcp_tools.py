@@ -149,6 +149,18 @@ register(
     },
 )
 register(
+    "review",
+    "只读筛查可能无意义的聊天和归档。默认初筛短对话，scope=all 逐页审阅全部在库会话。每页默认 30 条。用 archive_messages 核实原文，列出理由供用户选择。永久删除含本地来源，须另用 archive_delete 预览并等待用户输入确认词。",
+    optional={
+        "scope": choice("short", "all"),
+        "source": TEXT,
+        "project": STRING,
+        "start": TEXT,
+        "end": TEXT,
+        **PAGE,
+    },
+)
+register(
     "messages",
     "按归档行号顺序读取会话，可分页、按角色或关键词定位。",
     {"id": TEXT},
@@ -353,9 +365,15 @@ def read(db, path, config, key, args):
             for r in data["rows"]
             if ("dismissed" not in args or args["dismissed"] == r["dismissed"])
         ]
-    elif key in ("messages", "sessions"):
+    elif key in ("messages", "sessions", "review"):
+        if key == "review":
+            if "start" in args and "end" in args and args["start"] > args["end"]:
+                raise ValueError("开始日期不能晚于结束日期")
+            # Keep signatures and excerpts on the same read-only snapshot.
+            db.execute("BEGIN")
         params = {**args, "trash": "1" if args.get("trash") else "0"}
-        rows = viewer.query(db, "/" + key, params, config["name"])
+        route = "/messages" if key == "messages" else "/sessions"
+        rows = viewer.query(db, route, params, config["name"])
         if key == "messages":
             return page(
                 [
@@ -414,6 +432,8 @@ def read(db, path, config, key, args):
             if (r["id"].partition(":")[0] if ":" in r["id"] else "codex")
             == args["source"]
         ]
+    if key == "review":
+        return collection.review(db, rows, args)
     if key == "candidates":
         q = args.get("q", "").casefold()
         rows = [
@@ -529,6 +549,7 @@ def call(name, arguments):
         "library",
         "overview",
         "sessions",
+        "review",
         "messages",
         "candidates",
         "inspect",

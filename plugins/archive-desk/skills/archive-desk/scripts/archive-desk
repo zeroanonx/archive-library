@@ -212,12 +212,7 @@ if __name__ == "__main__":
         if args.action == "check-update":
             import upgrade
 
-            notice = upgrade.check()
-            print(
-                "暂时无法检查更新"
-                if notice is None
-                else notice or "当前版本已是最新或高于正式版"
-            )
+            print(upgrade.check(manual=True) or "暂时无法检查更新")
             sys.exit(0)
         if args.action == "update":
             import upgrade

@@ -139,16 +139,22 @@ def installed_version(skill):
     )
 
 
-def check():
+def version_status(current, target):
+    if tuple(map(int, current.split("."))) > tuple(map(int, target.split("."))):
+        return f"本地版本 v{current} 高于最新正式版 v{target}，无需更新。"
+    return f"已是最新版本 v{current}。"
+
+
+def check(*, manual=False):
     """Read public release metadata only. Never send the task, path or query."""
     try:
         current = installed_version(Path(__file__).resolve().parents[1])
         target = latest(timeout=10).removeprefix("v")
         if tuple(map(int, target.split("."))) > tuple(map(int, current.split("."))):
             return f"Archive Desk 有新版 v{target}（当前 v{current}），可运行 archive-desk update 更新。"
-        return ""
+        return version_status(current, target) if manual else ""
     except NoRelease:
-        return ""
+        return "暂无正式版。" if manual else ""
     except (
         OSError,
         HTTPException,
@@ -168,7 +174,7 @@ def install(repo):
     tag = latest()
     target = tag.removeprefix("v")
     if tuple(map(int, target.split("."))) <= tuple(map(int, current.split("."))):
-        return f"当前版本 v{current} 已是最新或高于发布版"
+        return version_status(current, target)
     run(repo, "git", "fetch", "--no-tags", UPSTREAM, "refs/tags/" + tag)
     commit = run(repo, "git", "rev-parse", "FETCH_HEAD^{commit}")
     run(repo, "git", "merge-base", "--is-ancestor", before, commit)
@@ -367,7 +373,7 @@ def install_standalone(skill):
     tag = release["tag_name"]
     target = tag.removeprefix("v")
     if tuple(map(int, target.split("."))) <= tuple(map(int, current.split("."))):
-        return f"当前版本 v{current} 已是最新或高于发布版"
+        return version_status(current, target)
     asset = next(
         (a for a in release.get("assets", []) if a["name"] == "archive-desk.zip"), None
     )
@@ -472,9 +478,4 @@ def update():
 
 
 if __name__ == "__main__":
-    notice = check()
-    print(
-        "暂时无法检查更新"
-        if notice is None
-        else notice or "当前版本已是最新或高于正式版"
-    )
+    print(check(manual=True) or "暂时无法检查更新")
