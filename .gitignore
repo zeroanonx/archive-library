@@ -1,0 +1,10 @@
+.DS_Store
+__pycache__/
+*.pyc
+.env*
+*.sqlite*
+*.db
+*.jsonl*
+*.log
+library.json
+archived_sessions/

@@ -1,0 +1,20 @@
+{
+  "name": "archive-library",
+  "interface": {
+    "displayName": "本地知识库"
+  },
+  "plugins": [
+    {
+      "name": "archive-desk",
+      "source": {
+        "source": "local",
+        "path": "./plugins/archive-desk"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
