@@ -1,12 +1,12 @@
 {
   "name": "archive-desk",
-  "version": "1.0.1",
-  "description": "在聊天里查询本机归档。首次使用可自定义知识库名称和目录，并选择自动同步。",
+  "version": "1.1.0",
+  "description": "统一检索 Codex、Cursor、Claude Code、WorkBuddy、DSH、OpenCode 和外部 JSONL 归档。",
   "skills": "./skills/",
   "interface": {
     "displayName": "archive-desk",
-    "shortDescription": "跨项目查找 Codex 历史任务、日期和代码",
-    "longDescription": "在聊天里查询本机归档。首次使用可自定义知识库名称和目录，并选择自动同步。",
+    "shortDescription": "跨工具检索本地 AI 归档、任务和代码",
+    "longDescription": "统一检索 Codex、Cursor、Claude Code、WorkBuddy、DSH、OpenCode 和外部 JSONL 归档。",
     "category": "Productivity",
     "capabilities": [
       "Read",
@@ -15,7 +15,7 @@
     "defaultPrompt": [
       "设置我的归档知识库",
       "上次改搜索功能是哪天？涉及哪些文件？",
-      "最近归档过哪些项目？"
+      "最近在不同 AI 工具中归档过哪些项目？"
     ],
     "logo": "./assets/archive.svg",
     "composerIcon": "./assets/archive.svg",
