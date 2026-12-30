@@ -24,32 +24,32 @@
 
 **Windows 和 macOS 用同一套命令。** 打开 PowerShell 或终端，输入 `archive-desk` 即可打开网页。
 
-| 终端命令 | 用途 |
-| --- | --- |
-| `archive-desk` 或 `archive-desk open` | 打开浏览器，已有网页服务会复用 |
-| `archive-desk status` | 查看网页服务是否运行 |
-| `archive-desk close` | 停止专属命令启动的网页服务。已打开的标签页请另行关闭 |
-| `archive-desk info` | 查看知识库配置、数据库是否存在和来源检测结果 |
-| `archive-desk sync` | 立即同步已接入的来源 |
-| `archive-desk watch` / `archive-desk stop` | 设置每日零点同步 / 停用定时同步 |
-| `archive-desk mcp --full` | 启动完整 MCP stdio 服务，省略 --full 仅开放检索 |
-| `archive-desk detect` | 检测支持的客户端数据位置，不改变接入范围 |
-| `archive-desk update` | 检查并安装 GitHub 正式发布版，详见[更新插件](#更新插件) |
+| 终端命令                                   | 用途                                                    |
+| ------------------------------------------ | ------------------------------------------------------- |
+| `archive-desk` 或 `archive-desk open`      | 打开浏览器，已有网页服务会复用                          |
+| `archive-desk status`                      | 查看网页服务是否运行                                    |
+| `archive-desk close`                       | 停止专属命令启动的网页服务。已打开的标签页请另行关闭    |
+| `archive-desk info`                        | 查看知识库配置、数据库是否存在和来源检测结果            |
+| `archive-desk sync`                        | 立即同步已接入的来源                                    |
+| `archive-desk watch` / `archive-desk stop` | 设置每日零点同步 / 停用定时同步                         |
+| `archive-desk mcp --full`                  | 启动完整 MCP stdio 服务，省略 --full 仅开放检索         |
+| `archive-desk detect`                      | 检测支持的客户端数据位置，不改变接入范围                |
+| `archive-desk update`                      | 检查并安装 GitHub 正式发布版，详见[更新插件](#更新插件) |
 
 关闭标签页不会停止服务，关闭服务也不会停用每日同步。网页仅监听本机 `127.0.0.1` 随机端口，每次启动生成新凭证。不要把带凭证的访问链接发给他人。
 
 ## 使用导航
 
-| 我想做什么 | 从哪里开始 |
-| --- | --- |
-| 第一次用，在 AI 对话里查询 | [复制安装提示词](#让-ai-安装) → [验证安装](#验证安装) |
-| 用浏览器管理归档，不安装 AI 插件 | [让 AI 安装](#让-ai-安装) → [接入客户端](#客户端检测与接入) |
-| 导入旧聊天，以后自动收录 | [选择来源和会话](#统一归档) · [导入 JSONL](#导入-jsonl) |
-| 找消息、整理会话、下载全部 Markdown | [网页使用指南](#网页使用指南) |
-| 清理重复、失效图片或导入失败的会话 | [检查与删除](#检查与删除) |
-| 查需求、文件、行号和 Git 提交 | [按需求检索和定位源码](#按需求检索和定位源码) · [统一 MCP 接入](#统一-mcp-接入) |
-| 查看数据位置、备份或迁移 | [数据位置与隐私](#数据位置与隐私) |
-| 更新、卸载或处理报错 | [更新与卸载](#更新与卸载) · [常见问题](#常见问题) |
+| 我想做什么                          | 从哪里开始                                                                      |
+| ----------------------------------- | ------------------------------------------------------------------------------- |
+| 第一次用，在 AI 对话里查询          | [复制安装提示词](#让-ai-安装) → [验证安装](#验证安装)                           |
+| 用浏览器管理归档，不安装 AI 插件    | [让 AI 安装](#让-ai-安装) → [接入客户端](#客户端检测与接入)                     |
+| 导入旧聊天，以后自动收录            | [选择来源和会话](#统一归档) · [导入 JSONL](#导入-jsonl)                         |
+| 找消息、整理会话、下载全部 Markdown | [网页使用指南](#网页使用指南)                                                   |
+| 清理重复、失效图片或导入失败的会话  | [检查与删除](#检查与删除)                                                       |
+| 查需求、文件、行号和 Git 提交       | [按需求检索和定位源码](#按需求检索和定位源码) · [统一 MCP 接入](#统一-mcp-接入) |
+| 查看数据位置、备份或迁移            | [数据位置与隐私](#数据位置与隐私)                                               |
+| 更新、卸载或处理报错                | [更新与卸载](#更新与卸载) · [常见问题](#常见问题)                               |
 
 ## 首次初始化
 
@@ -77,20 +77,20 @@ AI 会检查是否已有知识库。同一台电脑的同一账户只需建一�
 - **整理**　右键会话或点击该行的省略号，选择「重命名」「收藏」「置顶」。清空名称再保存可恢复原标题。标记保存在本地，不改客户端原始标题。列表顶部的批量选择可全选当前结果。
 - **外观**　「更多 → 系统设置 → 外观」默认跟随系统，主题色为石墨。可切换浅色、深色和六种主题色。桌面分隔条可拖动或用方向键调整，双击恢复宽度。
 
-| 快捷键 | 操作 |
-| --- | --- |
-| `/` | 聚焦会话搜索 |
-| `J` / `K` | 下一条 / 上一条会话 |
-| `F` / `P` | 切换收藏 / 置顶 |
-| `Esc` | 收起菜单、关闭弹窗或清空搜索。写入进行中请等待完成 |
+| 快捷键    | 操作                                               |
+| --------- | -------------------------------------------------- |
+| `/`       | 聚焦会话搜索                                       |
+| `J` / `K` | 下一条 / 上一条会话                                |
+| `F` / `P` | 切换收藏 / 置顶                                    |
+| `Esc`     | 收起菜单、关闭弹窗或清空搜索。写入进行中请等待完成 |
 
 ### 整理与导出
 
-| 目的 | 操作 | 得到什么 |
-| --- | --- | --- |
-| 保存一条会话 | 会话操作 → 导出会话 → 选择格式 | Markdown 适合阅读，JSON 保留结构，PDF 为文字版 |
-| 一键导出全库 | 更多 → 归档工具 → 导出全部 Markdown | ZIP 内有 `索引.md`，按项目分目录，每条会话一个 Markdown 文件 |
-| 以后还原索引 | 更多 → 系统设置 → 索引备份 → 立即备份 | 知识库 `backups/` 目录中的 SQLite 快照 |
+| 目的         | 操作                                  | 得到什么                                                     |
+| ------------ | ------------------------------------- | ------------------------------------------------------------ |
+| 保存一条会话 | 会话操作 → 导出会话 → 选择格式        | Markdown 适合阅读，JSON 保留结构，PDF 为文字版               |
+| 一键导出全库 | 更多 → 归档工具 → 导出全部 Markdown   | ZIP 内有 `索引.md`，按项目分目录，每条会话一个 Markdown 文件 |
+| 以后还原索引 | 更多 → 系统设置 → 索引备份 → 立即备份 | 知识库 `backups/` 目录中的 SQLite 快照                       |
 
 全库导出忽略当前筛选，包含正常索引中的问答和补丁，不含回收站或未收录会话。单条和全库导出默认勾选「包含图片原件」。可读取的本地图片和内嵌附件按原始字节保存在 ZIP 的 `images/` 下，重复图片只存一次。解压后保留目录结构即可离线查看 Markdown。PDF 和 JSON 的原图单独放在包中。缺失、无权读取和远程图片会跳过。单条没有原图或取消勾选时直接下载所选格式。导出文件均为明文。Markdown ZIP 不能直接恢复数据库。PDF 需要启动网页服务的 Python 环境安装 ReportLab，macOS 运行 `python3 -m pip install reportlab`，Windows 运行 `python -m pip install reportlab`，再重启网页服务。
 
@@ -101,13 +101,13 @@ AI 会检查是否已有知识库。同一台电脑的同一账户只需建一�
 - **重复归档**按角色、顺序及去掉首尾空白后的文本比较，不比较附件。可逐条选择、全选本组或全选所有结果。「每组保留最新一条」只勾选较早归档的副本，时间相同时保留组内第一条。先核对项目、时间、ID 和附件。
 - **失效图片**检查本地引用和 Codex 归档附件，跳过远程链接。逐张勾选或全选，再点击「删除失效图片」。只移除归档阅读区和后续导出中的失效图片引用，保留原会话、正文及来源文件。已恢复或会话已变化的图片会跳过。
 
-| 操作 | 对原始会话的影响 | 如何撤销 |
-| --- | --- | --- |
-| 从候选移除 | 保留来源，暂停收录 | 选择收录 → 已移除 → 勾选 → 恢复 |
-| 移入回收站 | 保留来源，隐藏索引并暂停同步 | 更多 → 回收站 → 勾选 → 还原 |
-| 网页取消归档 | 保留对话。Codex 移回 sessions，Cursor 和 OpenCode 清除本地归档标记，其他手动来源停止跟踪 | 在来源重新归档或重新选择收录 |
-| 永久删除来源 | 删除未收录候选的本地原始记录，需要输入 `删除来源 N` | 无法通过索引备份还原原始记录 |
-| 永久删除含来源 | 删除归档索引和对应本地原始记录，需要输入 `删除 N` | 回收站及索引恢复均不能撤销 |
+| 操作           | 对原始会话的影响                                                                         | 如何撤销                        |
+| -------------- | ---------------------------------------------------------------------------------------- | ------------------------------- |
+| 从候选移除     | 保留来源，暂停收录                                                                       | 选择收录 → 已移除 → 勾选 → 恢复 |
+| 移入回收站     | 保留来源，隐藏索引并暂停同步                                                             | 更多 → 回收站 → 勾选 → 还原     |
+| 网页取消归档   | 保留对话。Codex 移回 sessions，Cursor 和 OpenCode 清除本地归档标记，其他手动来源停止跟踪 | 在来源重新归档或重新选择收录    |
+| 永久删除来源   | 删除未收录候选的本地原始记录，需要输入 `删除来源 N`                                      | 无法通过索引备份还原原始记录    |
+| 永久删除含来源 | 删除归档索引和对应本地原始记录，需要输入 `删除 N`                                        | 回收站及索引恢复均不能撤销      |
 
 **永久删除前先退出对应客户端，独立备份来源文件。** 确认词中的 N 是实际条数，例如 `删除 2`。全选不会直接执行操作。批量操作逐条处理，部分失败时先查看失败 ID，只重新核对失败项。中途断电时，跨文件和数据库的操作可能只完成一部分。
 
@@ -148,21 +148,21 @@ Codex 会处理主会话归档文件、线程记录和目录条目。Cursor 会�
 
 所有客户端使用同一电脑的同一系统账号下的配置和数据库。首次在任意一处初始化即可。从 1.0.x 升级前先停止旧版后台任务，更新全部客户端后再运行新版 `watch`。旧版同步只认识 Codex，会清掉其他来源的索引。请勿新旧混用。
 
-| 来源 | 入库方式 | 读取位置（相对用户主目录） |
-| --- | --- | --- |
-| Codex | 已归档的主会话 | `.codex/archived_sessions`、`state_5.sqlite` |
-| Cursor | 原生归档、手动或自动收录 | `.cursor/projects/*/agent-transcripts`、`~/Library/Application Support/Cursor/User` 或 Windows 的 `%APPDATA%\Cursor\User` 中的工作区和全局 state.vscdb |
-| Claude Code | 手动或自动收录 | `.claude/projects/*/*.jsonl` |
-| WorkBuddy | 手动或自动收录 | `.workbuddy-ai/projects/*/*.jsonl` |
-| DeepSeek DSH | 手动或自动收录，排除 delegationDepth 非零的子会话 | `.dsh/sessions/*/*/session.*.jsonl.zstd` |
-| OpenCode | 主会话原生归档、手动或自动收录 | `.local/share/opencode/opencode.db` |
-| Gemini CLI | 手动或自动收录 | `.gemini/tmp/*/chats/session-*.json` 和 JSONL |
-| GitHub Copilot / VS Code Chat | 手动或自动收录 | `.copilot/session-state/*/events.jsonl`、Code 工作区 chatSessions 和 emptyWindowChatSessions，可能含其他 VS Code 聊天提供方 |
-| Cline、Roo Code | 手动或自动收录 | 客户端任务目录及编辑器扩展 globalStorage 下的 api_conversation_history.json |
-| Kiro | 手动或自动收录 | Kiro 的 kiro.kiroagent 下的 .chat、sessions/*.json |
-| ChatGPT | 应用检测，导出后接入 | 用 adapt 转换 conversations.json 的当前分支 |
-| Windsurf、Trae、Qoder、Antigravity | 应用或数据痕迹检测，导出后接入 | 暂不直接解析私有数据库或二进制内容 |
-| 其他工具 | 手动放入导出文件 | 知识库下的 `inbox/<来源>/<会话ID>.jsonl` |
+| 来源                               | 入库方式                                          | 读取位置（相对用户主目录）                                                                                                                             |
+| ---------------------------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Codex                              | 已归档的主会话                                    | `.codex/archived_sessions`、`state_5.sqlite`                                                                                                           |
+| Cursor                             | 原生归档、手动或自动收录                          | `.cursor/projects/*/agent-transcripts`、`~/Library/Application Support/Cursor/User` 或 Windows 的 `%APPDATA%\Cursor\User` 中的工作区和全局 state.vscdb |
+| Claude Code                        | 手动或自动收录                                    | `.claude/projects/*/*.jsonl`                                                                                                                           |
+| WorkBuddy                          | 手动或自动收录                                    | `.workbuddy-ai/projects/*/*.jsonl`                                                                                                                     |
+| DeepSeek DSH                       | 手动或自动收录，排除 delegationDepth 非零的子会话 | `.dsh/sessions/*/*/session.*.jsonl.zstd`                                                                                                               |
+| OpenCode                           | 主会话原生归档、手动或自动收录                    | `.local/share/opencode/opencode.db`                                                                                                                    |
+| Gemini CLI                         | 手动或自动收录                                    | `.gemini/tmp/*/chats/session-*.json` 和 JSONL                                                                                                          |
+| GitHub Copilot / VS Code Chat      | 手动或自动收录                                    | `.copilot/session-state/*/events.jsonl`、Code 工作区 chatSessions 和 emptyWindowChatSessions，可能含其他 VS Code 聊天提供方                            |
+| Cline、Roo Code                    | 手动或自动收录                                    | 客户端任务目录及编辑器扩展 globalStorage 下的 api_conversation_history.json                                                                            |
+| Kiro                               | 手动或自动收录                                    | Kiro 的 kiro.kiroagent 下的 .chat、sessions/\*.json                                                                                                    |
+| ChatGPT                            | 应用检测，导出后接入                              | 用 adapt 转换 conversations.json 的当前分支                                                                                                            |
+| Windsurf、Trae、Qoder、Antigravity | 应用或数据痕迹检测，导出后接入                    | 暂不直接解析私有数据库或二进制内容                                                                                                                     |
+| 其他工具                           | 手动放入导出文件                                  | 知识库下的 `inbox/<来源>/<会话ID>.jsonl`                                                                                                               |
 
 表中从 Gemini CLI 到 Antigravity 的十个来源只读，允许取消收录、移入回收站，不支持永久删除原始会话。客户端归档条数与检测状态分开统计。
 
@@ -214,7 +214,7 @@ archive-desk search 分页 --source mytool
 
 ### AI 会读多少内容
 
-例如问「司南 H5 信息变更改了什么？请给出文件和行号」，AI 先按项目和业务词查需求摘要，再对相关结果取证。需要核实具体实现时才读取原文片段、核对本机 Git 提交。归档行号用于找回对话，源码行号要结合文件路径和提交版本查看。
+例如问「 H5 信息变更改了什么？请给出文件和行号」，AI 先按项目和业务词查需求摘要，再对相关结果取证。需要核实具体实现时才读取原文片段、核对本机 Git 提交。归档行号用于找回对话，源码行号要结合文件路径和提交版本查看。
 
 - `total` 统计全部命中，需求摘要会先去重。单次返回的 `tasks` 由 `limit` 控制，命令行默认 6 条，MCP 的 `archive_search` 默认 5 条、每次最多 20 条。
 - `skip` 跳过同一结果内的片段，不能用来翻到下一页摘要。命中较多时，可按项目、日期或客户端拆分查询。
@@ -277,7 +277,12 @@ archive-desk source --repo "/替换为你的项目根目录" --commit abcdef1
   "mcpServers": {
     "archive-desk": {
       "command": "/absolute/path/to/python3",
-      "args": ["-X", "utf8", "/absolute/path/archive-library/plugins/archive-desk/skills/archive-desk/scripts/mcp_server.py", "--full"]
+      "args": [
+        "-X",
+        "utf8",
+        "/absolute/path/archive-library/plugins/archive-desk/skills/archive-desk/scripts/mcp_server.py",
+        "--full"
+      ]
     }
   }
 }
@@ -287,15 +292,15 @@ archive-desk source --repo "/替换为你的项目根目录" --commit abcdef1
 
 采用 JSON-RPC 2.0 和 MCP stdio。客户端以 initialize 协商版本，通过 tools/list 获取工具、参数约束和读写标记，再以 tools/call 调用。工具名统一为 `archive_` 加下表名称。常规结果同时提供 structuredContent 与兼容的 JSON 文本，图片返回 MCP 图片内容。工具出错查看 isError 和具体失败项。
 
-| 功能 | 工具后缀 |
-| --- | --- |
-| 初始化、来源检测与接入 | info、setup、detect_plan、survey、detect、clients、connect、automatic |
-| 候选、收录和归档 | candidates、discover、collect、select、unselect、unarchive、dismiss、reinstate、purge |
-| 查询、源码和附件 | search、sessions、messages、library、source、pictures、picture、inspect |
-| 整理和项目管理 | label、trash、recover、delete、aliases、alias、exclude、include |
-| 导入、导出 | adapt、import、export |
-| 同步、备份与恢复 | overview、sync、index、schedule、backup、restore |
-| 网页和插件 | web_open、web_status、web_close、open_directory、appearance、set_appearance、update |
+| 功能                   | 工具后缀                                                                              |
+| ---------------------- | ------------------------------------------------------------------------------------- |
+| 初始化、来源检测与接入 | info、setup、detect_plan、survey、detect、clients、connect、automatic                 |
+| 候选、收录和归档       | candidates、discover、collect、select、unselect、unarchive、dismiss、reinstate、purge |
+| 查询、源码和附件       | search、sessions、messages、library、source、pictures、picture、inspect               |
+| 整理和项目管理         | label、trash、recover、delete、aliases、alias、exclude、include                       |
+| 导入、导出             | adapt、import、export                                                                 |
+| 同步、备份与恢复       | overview、sync、index、schedule、backup、restore                                      |
+| 网页和插件             | web_open、web_status、web_close、open_directory、appearance、set_appearance、update   |
 
 **使用说明**
 
@@ -311,7 +316,6 @@ archive-desk source --repo "/替换为你的项目根目录" --commit abcdef1
 
 <details>
 <summary>查看手动配置示例</summary>
-
 
 Windows 在下面的环境检查中将 `python3` 换为 `python`。JSON 中的绝对路径可使用正斜杠，例如 `C:/Users/姓名/archive-library`。
 
@@ -331,7 +335,9 @@ echo "$HOME/archive-library/plugins/archive-desk/skills/archive-desk/scripts/mcp
   "mcpServers": {
     "archive-desk": {
       "command": "/absolute/path/to/python3",
-      "args": ["/absolute/path/archive-library/plugins/archive-desk/skills/archive-desk/scripts/mcp_server.py"]
+      "args": [
+        "/absolute/path/archive-library/plugins/archive-desk/skills/archive-desk/scripts/mcp_server.py"
+      ]
     }
   }
 }
@@ -347,23 +353,23 @@ archive-desk sync
 
 ## 查询示例
 
-| 你可以问 | 查询范围 |
-| --- | --- |
-| 最近归档了什么？ | 按归档时间查看 |
+| 你可以问                               | 查询范围                 |
+| -------------------------------------- | ------------------------ |
+| 最近归档了什么？                       | 按归档时间查看           |
 | 上个月 demo 项目的搜索功能是怎么改的？ | 按项目和本地消息日期筛选 |
-| 继续看这个会话里的补丁和测试结果 | 在同一会话中定位原始行号 |
+| 继续看这个会话里的补丁和测试结果       | 在同一会话中定位原始行号 |
 
 多个关键词可以分别出现在同一会话的不同消息中。索引排除子任务、进度消息和大部分工具输出，无法还原每次文件改动。
 
 ## 同步与备份
 
-| 操作 | 什么时候读取来源 |
-| --- | --- |
-| 网页刷新、搜索、MCP 查询 | 读取已入库的快照。刷新列表不会扫描新会话 |
-| 更多 → 同步管理 → 立即同步，或 `archive-desk sync` | 现在扫描已接入来源，更新索引 |
-| 每日自动同步 | 通过 macOS 登录代理或 Windows 任务计划程序定时扫描，需用户已登录，网页可以关闭。默认本地时间 00:00，可在同步管理调整 |
-| 命令行 `archive-desk search` | 有定时任务配置时读取快照，没有时先同步。需要立即看到最新记录可先执行 `sync` |
-| 命令行 `archive-desk index` | 从现有 SQLite 快照建立或更新需求检索索引，不读取原始会话 |
+| 操作                                               | 什么时候读取来源                                                                                                     |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| 网页刷新、搜索、MCP 查询                           | 读取已入库的快照。刷新列表不会扫描新会话                                                                             |
+| 更多 → 同步管理 → 立即同步，或 `archive-desk sync` | 现在扫描已接入来源，更新索引                                                                                         |
+| 每日自动同步                                       | 通过 macOS 登录代理或 Windows 任务计划程序定时扫描，需用户已登录，网页可以关闭。默认本地时间 00:00，可在同步管理调整 |
+| 命令行 `archive-desk search`                       | 有定时任务配置时读取快照，没有时先同步。需要立即看到最新记录可先执行 `sync`                                          |
+| 命令行 `archive-desk index`                        | 从现有 SQLite 快照建立或更新需求检索索引，不读取原始会话                                                             |
 
 修改时间或开关后点击「保存计划」。命令行 `watch` 会按默认的 00:00 重新安装任务，`stop` 关闭定时同步。
 
@@ -377,13 +383,13 @@ archive-desk sync
 
 「更多 → 系统设置 → 知识库位置」显示当前绝对路径，点击整行可在访达或文件资源管理器中打开。命令行也可通过 `archive-desk info` 查看 `directory`。
 
-| 位置 | 保存内容 |
-| --- | --- |
-| 知识库目录下的 `archive-desk.sqlite3` | 本地明文索引、问答、补丁、项目路径、整理标记和检索数据 |
-| 知识库目录下的 `inbox/`、`backups/` | 自行放入的导入文件和明文索引备份 |
-| Windows `%LOCALAPPDATA%\ArchiveDesk\library.json` | 当前库名和目录。同目录保存计划配置、同步脚本和服务控制文件 |
+| 位置                                                           | 保存内容                                                         |
+| -------------------------------------------------------------- | ---------------------------------------------------------------- |
+| 知识库目录下的 `archive-desk.sqlite3`                          | 本地明文索引、问答、补丁、项目路径、整理标记和检索数据           |
+| 知识库目录下的 `inbox/`、`backups/`                            | 自行放入的导入文件和明文索引备份                                 |
+| Windows `%LOCALAPPDATA%\ArchiveDesk\library.json`              | 当前库名和目录。同目录保存计划配置、同步脚本和服务控制文件       |
 | macOS `~/Library/Application Support/ArchiveDesk/library.json` | 当前库名和目录。上级文件夹还存放后台脚本副本、日志和服务控制文件 |
-| `~/Library/LaunchAgents/local.archive-desk.sync.plist` | 每日同步配置，关闭后台时移除 |
+| `~/Library/LaunchAgents/local.archive-desk.sync.plist`         | 每日同步配置，关闭后台时移除                                     |
 
 **迁移前**关闭网页服务和每日同步，另行备份完整知识库目录和需要保留的原始资料。只改 `setup` 的目录不会搬运旧库。要保留手动选择及导入文件，复制整个库到新位置后，再用原库名和新绝对路径执行 `setup`，省略 `--clients` 保留已有接入设置。核对数量后再恢复定时任务。旧库不会自动删除。
 
@@ -407,18 +413,18 @@ archive-desk sync
 
 ## 常见问题
 
-| 现象 | 建议检查 |
-| --- | --- |
-| 客户端显示 0，但我使用过它 | 清空搜索、项目、日期、分支与收藏筛选。打开「更多 → 选择收录 → 管理客户端」重新检测并保存，核对候选列表和排除项目。检测只认已支持的数据位置 |
-| Codex 没出现在手动收录列表 | 先在 Codex 归档主会话，再同步。自定义数据目录时检查 `CODEX_HOME`。关闭窗口不会归档 |
-| 自动收录没有导入所有历史 | 开启前的历史需要手选，或等该会话有新问答后再同步。若日志有待处理项，请检查正文是否存在及文件权限 |
-| 来源已变化或旧索引需要更新 | 先退出来源客户端，正常会话直接同步，回收站会话先还原再同步。重新检测并核对 ID，多个 Cursor 工作区引用同一会话时不要强行删除 |
-| 找不到图片 | 检查本机文件、原始归档及路径权限。远程图片默认不加载，导出后请先解压并保留 images 目录 |
-| 缺少 zstd 或 FTS5 | 运行 `zstd --version` 检查解压工具。请使用带 SQLite FTS5 的 Python 发行版，更换 Python 后重新启用后台 |
-| 网页打不开或提示凭证失效 | 先运行 `archive-desk close`，再运行 `archive-desk open`。若缺少网页文件，把报错和安装路径发给安装时的 AI，请它按 [INSTALL.md](INSTALL.md) 修复。不要复用旧访问链接 |
-| 定时任务未运行 | Windows 在任务计划程序中查看 `ArchiveDesk-` 开头的任务及 `%LOCALAPPDATA%\ArchiveDesk\sync.err`。macOS 查看同步日志和 `~/Library/Application Support/ArchiveDesk/sync.err`。执行 `launchctl print gui/$(id -u)/local.archive-desk.sync` 查看退出码。任务空闲时不常驻 |
-| 更新被拒绝 | 检查仓库来源、分支及 `git status --short`。先保留本地改动，工作区干净后再试。没有正式 Release 时不会自动改装开发版 |
-| 新版脚本找不到 retrieval 或 history | 重新安装完整的同一版本，更新独立技能包。定时同步用户重新保存每日设置以刷新脚本副本 |
-| 找不到 Codex 插件 | 用 `codex plugin marketplace list` 核对市场来源。已使用同名本地市场时先核对路径 |
+| 现象                                | 建议检查                                                                                                                                                                                                                                                            |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 客户端显示 0，但我使用过它          | 清空搜索、项目、日期、分支与收藏筛选。打开「更多 → 选择收录 → 管理客户端」重新检测并保存，核对候选列表和排除项目。检测只认已支持的数据位置                                                                                                                          |
+| Codex 没出现在手动收录列表          | 先在 Codex 归档主会话，再同步。自定义数据目录时检查 `CODEX_HOME`。关闭窗口不会归档                                                                                                                                                                                  |
+| 自动收录没有导入所有历史            | 开启前的历史需要手选，或等该会话有新问答后再同步。若日志有待处理项，请检查正文是否存在及文件权限                                                                                                                                                                    |
+| 来源已变化或旧索引需要更新          | 先退出来源客户端，正常会话直接同步，回收站会话先还原再同步。重新检测并核对 ID，多个 Cursor 工作区引用同一会话时不要强行删除                                                                                                                                         |
+| 找不到图片                          | 检查本机文件、原始归档及路径权限。远程图片默认不加载，导出后请先解压并保留 images 目录                                                                                                                                                                              |
+| 缺少 zstd 或 FTS5                   | 运行 `zstd --version` 检查解压工具。请使用带 SQLite FTS5 的 Python 发行版，更换 Python 后重新启用后台                                                                                                                                                               |
+| 网页打不开或提示凭证失效            | 先运行 `archive-desk close`，再运行 `archive-desk open`。若缺少网页文件，把报错和安装路径发给安装时的 AI，请它按 [INSTALL.md](INSTALL.md) 修复。不要复用旧访问链接                                                                                                  |
+| 定时任务未运行                      | Windows 在任务计划程序中查看 `ArchiveDesk-` 开头的任务及 `%LOCALAPPDATA%\ArchiveDesk\sync.err`。macOS 查看同步日志和 `~/Library/Application Support/ArchiveDesk/sync.err`。执行 `launchctl print gui/$(id -u)/local.archive-desk.sync` 查看退出码。任务空闲时不常驻 |
+| 更新被拒绝                          | 检查仓库来源、分支及 `git status --short`。先保留本地改动，工作区干净后再试。没有正式 Release 时不会自动改装开发版                                                                                                                                                  |
+| 新版脚本找不到 retrieval 或 history | 重新安装完整的同一版本，更新独立技能包。定时同步用户重新保存每日设置以刷新脚本副本                                                                                                                                                                                  |
+| 找不到 Codex 插件                   | 用 `codex plugin marketplace list` 核对市场来源。已使用同名本地市场时先核对路径                                                                                                                                                                                     |
 
 [版本记录](CHANGELOG.md) · [MIT 许可证](LICENSE) · [在 GitHub 上点 Star](https://github.com/zeroanonx/archive-library)
