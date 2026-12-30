@@ -17,6 +17,7 @@ import desktop
 import origins
 import pictures
 import sources
+import upgrade
 
 
 def backups(directory):
@@ -69,6 +70,7 @@ def ready(db):
 def overview(db, path):
     active = ready(db)
     return {
+        "git_install": upgrade.repository() is not None,
         "automatic": [r[0] for r in db.execute("SELECT source FROM auto_clients")]
         if db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='auto_clients'"
@@ -224,9 +226,13 @@ def execute(path, body):
         raise TypeError("无效操作")
     action = body["action"]
     if action == "update":
-        import upgrade
-
-        return {"message": upgrade.update()}
+        skill = Path(__file__).resolve().parents[1]
+        before = upgrade.installed_version(skill)
+        message = upgrade.update()
+        return {
+            "message": message,
+            "updated": before != upgrade.installed_version(skill),
+        }
     with (desk.SUPPORT / "sync.lock").open("a") as lock:
         desktop.lock_file(lock)
         if path.is_symlink() or path.parent != Path(
@@ -267,9 +273,15 @@ def execute(path, body):
             if action == "remove-images":
                 return pictures.remove_invalid(db, body["images"])
             if action == "clients":
-                desk.connect_clients(db, body["clients"])
+                initial = desk.connect_clients(db, body["clients"])
+                if not initial:
+                    return {"message": "已保存接入范围", "added": 0, "pending": []}
+                result = desk.sync(
+                    db, path.parent, SimpleNamespace(cmd="connect"), initial
+                )
                 return {
-                    "message": "已保存客户端。同步时将按所选范围更新，已收录的会话保留。"
+                    **result,
+                    "message": f"已接入 {len(initial)} 个新来源，新增 {result['added']} 条，待处理 {len(result['pending'])} 条",
                 }
             if action == "automatic":
                 desk.automatic(db, path.parent, body["source"], body["enabled"])

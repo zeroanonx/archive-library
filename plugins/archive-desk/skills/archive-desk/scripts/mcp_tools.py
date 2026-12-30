@@ -81,7 +81,7 @@ def register(
 register("info", "查看知识库配置、是否需要初始化及检测状态。")
 register(
     "setup",
-    "初始化、更名或切换知识库。目录为本机绝对路径。clients 省略保留原配置，空数组表示不接入。",
+    "初始化、更名或切换知识库。新增来源立即收录一次全部可读历史（含未归档）。目录为本机绝对路径。clients 省略保留原配置，空数组表示不接入。",
     {"name": TEXT, "directory": TEXT},
     {"clients": array(SOURCES)},
     write=True,
@@ -102,7 +102,7 @@ register(
 register("clients", "读取接入范围和检测结果。")
 register(
     "connect",
-    "替换已接入客户端全集，取消接入也会停用它的自动收录。",
+    "替换已接入客户端全集，新增来源立即收录一次全部可读历史（含未归档），取消接入也会停用它的自动收录。",
     {"clients": array(SOURCES)},
     write=True,
 )
@@ -267,7 +267,10 @@ register("web_open", "在本机浏览器打开归档管理。", write=True)
 register("web_close", "停止本机网页服务。", write=True)
 register("open_directory", "在系统文件管理器中打开知识库目录。", write=True)
 register(
-    "update", "检查并安装官方正式版本，需要 Git 源码安装。", write=True, external=True
+    "update",
+    "在线检查并安装官方正式版，支持独立安装和 Git 源码安装。",
+    write=True,
+    external=True,
 )
 
 

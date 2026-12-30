@@ -116,19 +116,27 @@ def records(stream):
         yield line, local_time(event["timestamp"]), role, body
 
 
-def sync_codex(db, blocked, excluded):
+def sync_codex(db, blocked, excluded, initial, selected):
     state = ROOT / "state_5.sqlite"
     with sqlite3.connect(state.as_uri() + "?mode=ro", uri=True) as source:
-        rows = source.execute("""SELECT id,cwd,title,created_at,archived_at,git_branch
-            FROM threads WHERE archived=1 AND source NOT LIKE '%subagent%'""").fetchall()
+        rows = source.execute("""SELECT id,cwd,title,created_at,archived_at,git_branch,archived
+            FROM threads WHERE source NOT LIKE '%subagent%'""").fetchall()
     source.close()
+    # 未归档会话只在接入时选入，后续同步只跟踪已选 ID，不修改 Codex 状态库。
+    rows = [row for row in rows if row[-1] or initial or row[0] in selected]
     files = {}
-    for path in ARCHIVE.iterdir():
-        match = re.fullmatch(r"rollout-.*([0-9a-f-]{36})\.jsonl(?:\.zst)?", path.name)
-        if match and not path.is_symlink() and path.is_file():
-            uid = match[1]
-            if uid not in files or path.suffix == ".jsonl":
-                files[uid] = path
+    locations = [(ARCHIVE, "rollout-*.jsonl*")]
+    if any(not row[-1] for row in rows):
+        locations.append((ROOT / "sessions", "**/rollout-*.jsonl*"))
+    for folder, pattern in locations:
+        for path in folder.glob(pattern):
+            match = re.fullmatch(
+                r"rollout-.*([0-9a-f-]{36})\.jsonl(?:\.zst)?", path.name
+            )
+            if match and path.resolve() == path and path.is_file():
+                key = (match[1], folder == ARCHIVE)
+                if key not in files or path.suffix == ".jsonl":
+                    files[key] = path
     old = {
         r[0]: tuple(r[1:])
         for r in db.execute("SELECT * FROM tasks WHERE instr(id, ':')=0")
@@ -140,17 +148,18 @@ def sync_codex(db, blocked, excluded):
         for uid in old.keys() - {row[0] for row in rows}:
             db.execute("DELETE FROM entries WHERE id=?", (uid,))
             db.execute("DELETE FROM tasks WHERE id=?", (uid,))
-        for uid, cwd, title, start, archived, branch in rows:
+        for uid, cwd, title, start, archived, branch, native in rows:
             if uid in blocked or cwd in excluded:
                 continue
             try:
-                path = files[uid]
+                path = files[uid, bool(native)]
+                added = selected.get(uid) or time.time()
                 stat = path.stat()
                 meta = (
                     cwd,
                     title,
                     local_time(start),
-                    local_time(archived),
+                    local_time(archived if native else added),
                     branch,
                     str(path),
                     f"{stat.st_size}-{stat.st_mtime_ns}",
@@ -159,6 +168,8 @@ def sync_codex(db, blocked, excluded):
                     continue
                 with sources.stream(path) as stream:
                     data = list(records(stream))
+                if not native and not data:
+                    raise ValueError("没有可识别的问答")
                 if path.stat().st_mtime_ns != stat.st_mtime_ns:
                     raise ValueError("文件正在变化")
             except sources.ERRORS as exc:
@@ -169,6 +180,8 @@ def sync_codex(db, blocked, excluded):
             db.executemany(
                 "INSERT INTO entries VALUES(?,?,?,?,?)", ((uid, *r) for r in data)
             )
+            if not native:
+                db.execute("INSERT OR IGNORE INTO selected VALUES(?,?)", (uid, added))
             changed += 1
     return changed, errors, len(rows)
 
@@ -260,6 +273,7 @@ def connect_clients(db, clients, pending=False):
         not isinstance(c, str) or c not in sources.BUILTINS for c in clients
     ):
         raise ValueError("请选择支持的客户端")
+    previous = sources.connections(db)[0]
     # Disconnect stops future reads without changing source files or indexed conversations.
     with db:
         for source in sources.BUILTINS - set(clients):
@@ -271,6 +285,7 @@ def connect_clients(db, clients, pending=False):
             "REPLACE INTO client_access VALUES(1,?,?)",
             (json.dumps(sorted(set(clients))), pending),
         )
+    return set(clients) - previous
 
 
 def automatic(db, directory, source, enabled):
@@ -301,9 +316,11 @@ def automatic(db, directory, source, enabled):
             db.execute("DELETE FROM auto_clients WHERE source=?", (source,))
 
 
-def sync(db, directory, args):
+def sync(db, directory, args, initial=frozenset()):
     schema(db)
     allowed, _ = sources.connections(db)
+    if args.cmd == "connect":
+        allowed = allowed & initial
     # Moving snapshots out of tasks also hides them from CLI and MCP searches.
     blocked = {
         r[0]
@@ -363,9 +380,15 @@ def sync(db, directory, args):
         return {"archived_id": args.id, "pending": errors}
     previous = {r[0] for r in db.execute("SELECT id FROM tasks")}
     changed = codex = 0
-    if "codex" in allowed and (ROOT / "state_5.sqlite").exists() and ARCHIVE.is_dir():
+    if (
+        "codex" in allowed
+        and (ROOT / "state_5.sqlite").exists()
+        and (ARCHIVE.is_dir() or (ROOT / "sessions").is_dir())
+    ):
         try:
-            changed, errors, codex = sync_codex(db, blocked, excluded)
+            changed, errors, codex = sync_codex(
+                db, blocked, excluded, "codex" in initial, selected
+            )
         except sources.ERRORS as exc:
             errors.append(["codex", str(exc)[:120]])
     elif (
@@ -382,13 +405,26 @@ def sync(db, directory, args):
         for uid, pos, kind in db.execute("SELECT id,position,kind FROM baseline")
     }
     for item in sources.discover(
-        directory, errors, selected=None if auto else selected, allowed=allowed
+        directory,
+        errors,
+        selected=None if auto or initial else selected,
+        allowed=allowed,
+        include_inbox=args.cmd != "connect",
     ):
         uid = item["id"]
         seen.add(uid)
         if uid in blocked or item["project"] in excluded:
             continue
         if not (item["archived"] or item.get("native") or uid in selected):
+            # 只在接入时回填当前可读的历史，复用手动收录的跟踪规则。
+            if item["source"] in initial and uid not in known:
+                if marks.get(uid, (0,))[0] < 0:
+                    continue
+                try:
+                    changed += update_session(db, item, time.time(), excluded=excluded)
+                except sources.ERRORS as exc:
+                    errors.append([uid, str(exc)[:120]])
+                continue
             if item["source"] in auto:
                 pos, kind = marks.get(uid, (0, Path(item["file"]).suffix))
                 if pos < 0:
@@ -423,6 +459,8 @@ def sync(db, directory, args):
         except sources.ERRORS as exc:
             errors.append([uid, str(exc)[:120]])
     for uid in sorted(known - seen):
+        if args.cmd == "connect" and uid.split(":", 1)[0] not in allowed:
+            continue
         if uid.split(":", 1)[0] in sources.BUILTINS - allowed:
             continue
         if (
@@ -806,16 +844,21 @@ def main():
                 return output(
                     {"turns": db.execute("SELECT count(*) FROM turns").fetchone()[0]}
                 )
+            initial = set()
             if args.cmd == "setup" and (fresh or args.clients is not None):
                 schema(db)
-                connect_clients(db, args.clients or [], pending=args.clients is None)
+                initial = connect_clients(
+                    db, args.clients or [], pending=args.clients is None
+                )
+                if fresh:
+                    initial = set(args.clients or [])
             # Scheduled searches use the last snapshot. On-demand mode refreshes first.
             if args.cmd == "search" and AGENT.exists():
                 if args.question:
                     retrieval.refresh(db)
                 result = {"snapshot": True}
             else:
-                result = sync(db, directory, args)
+                result = sync(db, directory, args, initial)
             if args.cmd == "search":
                 result.update(search(db, args))
         except sources.ERRORS as exc:

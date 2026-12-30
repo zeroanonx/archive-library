@@ -11,7 +11,7 @@ description: 通过 MCP 管理知识库、会话、回收站、导出、备份�
 
 优先使用当前宿主已注册的 Archive Desk MCP 工具。通过工具列表取得实际参数，工具名可能带宿主前缀。完整模式包含 archive_info 等管理工具。若只有 archive_search，保持该连接只读。下文中的同名 CLI 命令仅用于未提供对应 MCP 能力的环境，成功操作不要再用第二种入口重复执行。
 
-- 检测和首次配置先按下方规范用 archive_detect_plan、archive_survey，无法检查本机时用 archive_detect 的 local=true。配置状态用 archive_info，初始化或切换库用 archive_setup。archive_clients 查接入，archive_connect 传完整保留名单，archive_automatic 设置单客户端自动收录。
+- 检测和首次配置先按下方规范用 archive_detect_plan、archive_survey，无法检查本机时用 archive_detect 的 local=true。配置状态用 archive_info，初始化或切换库用 archive_setup。archive_clients 查接入，archive_connect 传完整保留名单，新增或重新接入的来源会立即一次性收录全部可读历史，操作前向用户说明范围并确认，archive_automatic 设置单客户端自动收录。
 - archive_candidates 查待收录与已移除项，archive_discover 查客户端历史。明确会话后 archive_select 或 archive_collect。archive_unselect 只停止手动跟踪。archive_unarchive 还可能操作原生归档。用 archive_dismiss、archive_reinstate 移除和恢复候选。
 - archive_search 查询摘要、证据或单行，archive_sessions 和 archive_messages 按需传 skip、limit。archive_library 查项目，archive_aliases、archive_alias 查改项目别名，archive_source 先按 keyword 定位提交，再按 commit 查变更行。archive_label 负责会话别名、置顶与收藏。archive_inspect 查重复或失效图片，archive_pictures 和 archive_picture 取附件。archive_export 返回本机路径。archive_adapt 用 inspect=true 检查结构，fields 直接传映射对象，先试解析再用 archive_import。
 - archive_overview 查同步日志、计划和备份。archive_sync 刷新，archive_index 重建缺失的需求索引。archive_schedule 调整计划，archive_exclude、archive_include 管理项目。archive_trash、archive_recover 操作回收站。archive_backup、archive_restore 管理备份。archive_web_open、archive_web_close、archive_web_status 控制网页，archive_open_directory 打开目录，archive_appearance 和 archive_set_appearance 读写外观。明确要求更新后才调用 archive_update。
@@ -40,11 +40,11 @@ description: 通过 MCP 管理知识库、会话、回收站、导出、备份�
 
 ## 插件更新
 
-仅在用户明确要求更新插件时运行专属命令 `archive-desk update`，也可在网页「更多 → 系统设置 → 插件更新」操作。此命令检查 GitHub 正式版，与归档同步无关。遇到未提交改动时停止，不代用户提交、隐藏或丢弃改动。
+仅在用户明确要求更新插件时运行专属命令 `archive-desk update`，也可在网页「更多 → 系统设置 → 插件更新」操作。独立安装和 Git 安装均支持在线更新。独立安装自动下载校验正式版，缺少预构建包时尝试本机构建。通过命令行或 MCP 更新成功后，若网页正在运行，可用 `archive-desk restart` 重新打开。Git 安装遇到未提交改动时停止，不代用户提交、隐藏或丢弃改动。
 
 ## 首次使用与设置
 
-- 若返回 setup_required，先展示 detected 自动检测到的数据来源，让用户勾选要接入的客户端，可以多选或暂不接入。只检测已支持的数据目录或数据库，不读取正文。展示 preset 中的名称和完整目录。询问用户确认预设或修改任意一项，询问是否开启每日后台同步，未经确认保留原计划，新库不主动开启。告知索引含已归档主会话问答和可识别的补丁明文，建议选私人非共享目录，启用后台会安装 macOS 登录代理或 Windows 计划任务。等待确认，保留原查询。
+- 若返回 setup_required，先展示 detected 自动检测到的数据来源，让用户勾选要接入的客户端，可以多选或暂不接入。检测阶段不读取正文。保存接入后会一次性收录所选来源的全部可读历史，包括未归档会话。展示 preset 中的名称和完整目录。询问用户确认预设或修改任意一项，询问是否开启每日后台同步，未经确认保留原计划，新库不主动开启。告知索引含已归档主会话问答和可识别的补丁明文，建议选私人非共享目录，启用后台会安装 macOS 登录代理或 Windows 计划任务。等待确认，保留原查询。
 - 确认后运行 `setup --name "名称" --directory "绝对目录" --clients codex cursor`（示例，替换为用户明确选择的标识，暂不接入只传空的 --clients，未选择时省略整个参数，首次打开网页会提示选择），用安全的 shell 参数引用，避免执行输入中的命令。初次导入可能需要数十秒。后续更名、换目录也用 setup，换目录会重新索引，旧库保留。切换库前核对已有同步时间，避免用 watch 将自定义时间重置为零点。用户明确要求关闭定时同步时才运行 stop。
 - 开启每日零点同步用 `watch`，自定义时间用 archive_schedule 或网页同步管理。Windows 在任务计划程序核对 ArchiveDesk- 开头的任务，macOS 用 `launchctl print gui/$(id -u)/local.archive-desk.sync` 核实加载及最近退出码。失败需说明，agent_file 仅代表文件存在。用 `stop` 关闭后台。手动刷新用 `sync`。需要写入库或 Library 时按宿主权限流程申请。系统限制时不要声称已启用。
 - 报告 indexed、archived 和 pending，pending 表示缺失或可能过期。配置后继续原查询。
@@ -52,7 +52,7 @@ description: 通过 MCP 管理知识库、会话、回收站、导出、备份�
 ## 跨工具归档
 
 - 同一电脑的同一系统用户的各客户端共用同一份配置和 SQLite 索引。已有配置直接复用，禁止为每个工具重新初始化。首次升级后，如已开启后台，请运行新版 watch 并核实退出码。
-- Codex 只收已归档主会话。Cursor 工作区 isArchived=true 和 OpenCode time_archived 有值时自动收录。其他工具的「完成」、文件修改和关闭窗口不表示归档。
+- Codex 接入时收录可读的已归档和未归档主会话，后续同步跟踪这些记录和新增原生归档。Cursor 工作区 isArchived=true 和 OpenCode time_archived 有值时自动收录。其他工具的「完成」、文件修改和关闭窗口不表示归档。
 - 用户明确要求归档当前或指定会话时，用 `sessions --source claude --limit 10` 查看候选。来源可选保存接入范围内的非 Codex 客户端，支持 --project、--skip。尽量用宿主提供的会话 ID 核对，无法唯一确认时列出候选请用户指定，禁止猜测最近一条。不要将候选当作已收录。
 - 使用 `archive --id "来源:完整ID"` 加入持续同步，再用 `search --id "来源:完整ID" --excerpts 0` 核验。此操作仅改变本地知识库，不操作原工具。用 `unarchive --id "来源:完整ID"` 取消手动选择，仍处于原生归档状态的记录会再次入库。不要批量收录未授权会话。
 - 其他工具可在知识库目录的 inbox/工具名/ 下放入每会话一个 JSONL，每行含 role、content，可选 timestamp 和 project。只处理用户明确指定的导出数据。

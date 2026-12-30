@@ -152,7 +152,7 @@ class ClientsTest(unittest.TestCase):
         )
         keys = ["gemini", "copilot", "cline", "roo", "kiro"]
         self.setup(*keys)
-        self.assertEqual(self.cli("sync")["indexed"], 0)
+        self.assertEqual(self.cli("sync")["indexed"], 5)
         for key in keys:
             (item,) = self.cli("sessions", "--source", key)["sessions"]
             self.cli("archive", "--id", item["id"])

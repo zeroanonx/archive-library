@@ -183,7 +183,9 @@ def connections(db):
     return LEGACY, False
 
 
-def discover(directory, errors, only=None, selected=None, allowed=BUILTINS):
+def discover(
+    directory, errors, only=None, selected=None, allowed=BUILTINS, include_inbox=True
+):
     for source in catalog.EXTRA:
         if source not in allowed or only and only != source:
             continue
@@ -244,6 +246,8 @@ def discover(directory, errors, only=None, selected=None, allowed=BUILTINS):
                     )
         except ERRORS as exc:
             errors.append(["opencode", str(exc)[:120]])
+    if not include_inbox:
+        return
     for path in (directory / "inbox").glob("*/*.jsonl"):
         source = path.parent.name
         if only and only != source:

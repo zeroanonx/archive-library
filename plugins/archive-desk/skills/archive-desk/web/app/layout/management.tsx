@@ -128,14 +128,22 @@ export function Management(props: {
         failed,
       };
     },
-    onMutate: () => {
-      setProgress("");
+    onMutate: (operation) => {
+      setProgress(
+        operation.action === "update"
+          ? "正在检查正式版，发现新版后将自动下载并安装…"
+          : ""
+      );
       ref.current?.querySelector(".manager-body")?.scrollTo(0, 0);
     },
     retry: false,
     onSuccess: async (_, operation) => {
       // 打开系统文件夹不改变归档数据，保留设置面板中的未提交选择。
-      if (operation.action === "open-directory") return;
+      if (
+        operation.action === "open-directory" ||
+        operation.action === "update"
+      )
+        return;
       // 图片清理只影响阅读区与检测结果，保留当前会话和筛选。
       if (operation.action === "remove-images") {
         await Promise.all(
@@ -146,7 +154,7 @@ export function Management(props: {
         return;
       }
       if (operation.action === "clients") {
-        await client.invalidateQueries({ queryKey: ["library"] });
+        await client.invalidateQueries();
         props.switchPanel("collect");
         return;
       }
@@ -380,7 +388,10 @@ export function Management(props: {
                   save={task.mutate}
                 />
               ) : (
-                <p>暂无可手动收录的客户端。Codex 只同步原生已归档会话。</p>
+                <p>
+                  暂无可手动收录的客户端。Codex
+                  接入时收录历史主会话，后续新增会话请先在 Codex 归档。
+                </p>
               )}
             </div>
           )}
@@ -647,7 +658,9 @@ export function Management(props: {
                       </button>
                     </div>
                     <p className="text-muted">
-                      从 GitHub 安装最新正式版。有未提交的改动时会停止更新。
+                      {info.git_install
+                        ? "从 GitHub 安装最新正式版。有未提交的改动时会停止更新。"
+                        : "自动下载并校验 GitHub 正式版，安装后重新打开网页。保留知识库和同步设置。"}
                     </p>
                   </div>
                   <div className="setting-group">

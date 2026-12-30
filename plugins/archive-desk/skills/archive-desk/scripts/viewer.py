@@ -112,6 +112,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400)
             payload = json.loads(self.rfile.read(size))
             result = manage.execute(self.server.database, payload)
+            if result.get("updated") and hasattr(self.server, "restart"):
+                try:
+                    self.server.restart()
+                    result["message"] = (
+                        "更新已安装，正在打开新版网页。请重启 AI 客户端加载新版工具。"
+                    )
+                except OSError:
+                    result["message"] = (
+                        "更新已安装，网页未能自动重启，请运行 archive-desk restart。"
+                    )
             status = 200
         except sources.ERRORS as exc:
             status = 409

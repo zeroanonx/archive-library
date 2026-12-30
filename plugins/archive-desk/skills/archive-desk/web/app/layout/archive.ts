@@ -111,6 +111,7 @@ export function sessionTitle(title: string | null) {
 }
 
 export type Overview = {
+  git_install: boolean;
   directory: string;
   automatic: string[];
   sessions: number;

@@ -14,7 +14,9 @@ from contextlib import contextmanager
 from multiprocessing import AuthenticationError
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# 进入服务目录前固定启动路径，确保相对路径启动时也能重启新版。
+LAUNCHER = Path(__file__).resolve()
+sys.path.insert(0, str(LAUNCHER.parent))
 import desk
 import desktop
 import viewer
@@ -73,6 +75,18 @@ def run():
     path = Path(config["directory"]) / desk.DB
     server = viewer.create_server(path, config["name"])
     with server, listen() as control:
+        # 更新后由独立进程等旧服务退出，再使用新版脚本和新访问凭证打开网页。
+        def restart():
+            subprocess.Popen(
+                [sys.executable, str(LAUNCHER), "restart"],
+                start_new_session=not desktop.WINDOWS,
+                creationflags=subprocess.CREATE_NO_WINDOW if desktop.WINDOWS else 0,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+        server.restart = restart
         threading.Thread(target=server.serve_forever, daemon=True).start()
         print("ready", flush=True)
         while True:
@@ -120,7 +134,7 @@ def command(action):
         if not desktop.WINDOWS and Path(CONTROL).is_socket():
             Path(CONTROL).unlink()
         child = subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), "--serve"],
+            [sys.executable, str(LAUNCHER), "--serve"],
             start_new_session=not desktop.WINDOWS,
             creationflags=subprocess.CREATE_NO_WINDOW if desktop.WINDOWS else 0,
             stdin=subprocess.DEVNULL,
@@ -190,7 +204,7 @@ if __name__ == "__main__":
         )
         parser.add_argument(
             "action",
-            choices=["open", "close", "status", "check-update", "update"],
+            choices=["open", "close", "restart", "status", "check-update", "update"],
             nargs="?",
             default="open",
         )
@@ -217,4 +231,8 @@ if __name__ == "__main__":
             sys.exit(0)
         with (desk.SUPPORT / "viewer.lock").open("a") as lock:
             desktop.lock_file(lock, wait=True)
-            command(args.action)
+            if args.action == "restart":
+                command("close")
+                command("open")
+            else:
+                command(args.action)

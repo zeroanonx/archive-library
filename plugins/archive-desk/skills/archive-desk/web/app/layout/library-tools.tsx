@@ -806,7 +806,7 @@ export function ClientSetup(props: { save: (op: Operation) => void }) {
         <p>尚未检测到支持的本地数据。使用客户端创建会话后可重新检测。</p>
       )}
       <p className="text-muted">
-        同步会读取已接入来源的原生归档。其他历史会话可手动勾选，自动收录单独开启。取消接入将停止同步并关闭该来源自动收录，保留已入库记录。
+        保存后会一次性收录新增来源的全部可读历史，包括未归档会话。后续自动收录和定时同步需单独开启。取消接入会停止同步并关闭该来源自动收录，保留已入库记录。
       </p>
       <button
         className="act primary"

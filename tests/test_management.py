@@ -703,6 +703,33 @@ class ManagementTest(unittest.TestCase):
         self.assertEqual(len(list(folder.glob("*.jsonl"))), 2)
         self.assertEqual(len(self.rows()), 2)
 
+    def test_connect_history_once(self):
+        self.act("clients", clients=[])
+        path = self.codex()
+        live = self.root / "sessions/2026/10/07" / path.name
+        live.parent.mkdir(parents=True)
+        path.rename(live)
+        self.state.execute(
+            "UPDATE threads SET archived=0, archived_at=NULL, rollout_path=?",
+            (str(live),),
+        )
+        self.state.commit()
+        folder = self.home / ".claude/projects/demo"
+        folder.mkdir(parents=True)
+        text = '{"type":"user","message":{"role":"user","content":"a"}}\n'
+        (folder / "one.jsonl").write_text(text)
+        self.assertEqual(self.act("clients", clients=["claude"])["added"], 1)
+        (folder / "two.jsonl").write_text(text)
+        self.assertEqual(self.act("clients", clients=["claude"])["added"], 0)
+        self.assertEqual(self.act("clients", clients=["claude", "codex"])["added"], 1)
+        self.act("sync")
+        self.assertEqual(len(self.rows()), 2)
+        self.assertFalse(manage.overview(self.db, self.path)["automatic"])
+        self.assertTrue(live.is_file())
+        self.assertEqual(
+            self.state.execute("SELECT archived FROM threads").fetchone()[0], 0
+        )
+
     def test_client_scope_and_dismiss(self):
         import collection
 
@@ -710,10 +737,10 @@ class ManagementTest(unittest.TestCase):
         folder.mkdir(parents=True)
         path = folder / "one.jsonl"
         text = '{"type":"user","message":{"role":"user","content":"a"}}\n'
-        path.write_text(text)
         self.act("clients", clients=[])
         self.assertFalse(collection.candidates(self.db, self.home)["rows"])
         self.act("clients", clients=["claude"])
+        path.write_text(text)
         self.act("automatic", source="claude", enabled=True)
         row = collection.candidates(self.db, self.home)["rows"][0]
         self.act("dismiss", rows=[row])

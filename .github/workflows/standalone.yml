@@ -1,0 +1,39 @@
+name: Archive Desk standalone package
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    env:
+      WEB: plugins/archive-desk/skills/archive-desk/web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify release version
+        run: |
+          version=$(jq -r .version plugins/archive-desk/.codex-plugin/plugin.json)
+          test "${GITHUB_REF_NAME#v}" = "$version"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.15.1
+      - name: Build and package the offline website
+        run: |
+          pnpm --dir "$WEB" install --frozen-lockfile
+          pnpm --dir "$WEB" build
+          test -s "$WEB/out/index.html"
+          git archive --format=zip --output=archive-desk.zip HEAD plugins/archive-desk .agents/plugins README.md INSTALL.md CHANGELOG.md LICENSE
+          zip -qr archive-desk.zip "$WEB/out"
+      - name: Attach standalone package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" archive-desk.zip

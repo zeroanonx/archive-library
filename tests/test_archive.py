@@ -235,4 +235,4 @@ class ArchiveTest(unittest.TestCase):
         )
         self.assertEqual(result["clients"], ["claude"])
         self.assertFalse(result["choose_clients"])
-        self.assertEqual(result["indexed"], 0)
+        self.assertEqual(result["indexed"], 1)
