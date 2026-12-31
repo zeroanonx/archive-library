@@ -1,0 +1,13 @@
+{
+  "selection": "仅核查我在网页中选中的会话，不扩展到其他项目或全库。逐条提炼摘要与保留建议，指出是否已解决、是否有独有知识，核实实际证据。不修改名称或标记。",
+  "cleanup": "核实本次待检会话的保留价值。逐项区分无意义测试、重复提问与不同答案、被后续方案替代、明确废弃、失败后解决和仍有排查价值的记录。不得仅凭关键词、长度、缺少回复或标题判定。自行用 archive_insights(project=项目路径,q=关键词) 找同项目线索，遇到相近内容先查原文核对差异，说明保留版本依据。若确属重复提问，flags 包含「重复提问」。",
+  "knowledge": "整理待检会话的需求背景、实现、验证、未解决项和最终结论。按实际内容生成分类、标签、文件和关键词。区分业务约束、项目规范和实际技术决策，引用真实消息行号，注明被替代的结论。不要把建议、用户期望或未验证的操作写成已完成。同时复核保留价值和语义重复。 仅有计划时写明未验证。保留分类不确定性，不凭词频或某一条消息判定。",
+  "health": "调用 archive_dashboard 和 archive_health(ticket=\"{ticket}\")，按 skip、limit 分页至 total，仅处理新增或变化的线索。counts 是全库当前统计。按严重程度归纳索引、缺失或变更来源、空会话、重复内容、无效图片，注明未核实或跳过的数量。说明哪些需要先备份、同步、恢复或人工复核。禁止修复、改动来源或删除。",
+  "sensitive": "调用 archive_health(sensitive=true,ticket=\"{ticket}\")，按 skip、limit 分页核对变化的命中位置，counts 是全库统计。仅根据类型、位置、数量评估泄露风险与脱敏导出建议。不得读取命中正文或展示任何凭据，不要声称无命中即安全，不发起导出。",
+  "clients": "先调用 archive_detect_plan，按返回的范围和规范在本机核实客户端数据目录。不要读取正文、凭据或扫描全盘。完整检查后用 archive_survey(complete=true,clients=[...],unknown=[...]) 回传实际标识，区分仅安装、存在数据和待适配来源。不能访问文件时如实说明，不用规则结果冒充 AI，不接入或收录。",
+  "candidates": "用 archive_clients 和 archive_candidates(dismissed=false) 分页检查已接入客户端的待收录会话。仅依据标题、项目及来源元数据，分组说明优先核实、可能重复、可能缺正文的项目和局限。不要收录、移除或改动来源。",
+  "duplicates": "用 archive_inspect(kind=duplicates,ticket=\"{ticket}\") 仅核对新增或变化的重复组，结合 archive_sessions 和 archive_pictures 的附件位置、用户标记、项目及时间给出保留建议。按需核对 archive_messages，不把文字相同视为附件相同。另用 archive_inspect(kind=images,ticket=\"{ticket}\") 汇总失效和不可检查的引用。不要联网加载图片或改动任何记录。",
+  "sync": "用 archive_dashboard、archive_overview、archive_clients 核对上次同步时间、接入状态、异常、备份和排除范围。区分权限、来源缺失、索引过期和未接入。按风险排序说明处理方法。只诊断，不执行同步、恢复、更新或配置变更。",
+  "projects": "用 archive_library 核对项目清单，用 archive_sessions(project=原路径) 和 archive_insights 按需查证项目归属。为编码目录、哈希目录和易混淆名称整理简短的改名建议，说明证据和不确定项。不得猜测目录对应关系、合并项目或修改名称。",
+  "weekly": "用 archive_insights(weekly=true) 分页覆盖近七个归档日。按需用 archive_messages 核对实际工作日期、交付状态和关键决策。按项目写周报，分已验证成果、待办、风险与下一步，附可核实的会话 ID 和行号。归档日期不等于完成日期。"
+}

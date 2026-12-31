@@ -1,0 +1,41 @@
+{
+  "name": "archive-desk-web",
+  "version": "1.4.0",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "pnpm build && pnpm start",
+    "build": "next build --webpack",
+    "start": "node -e \"require('node:child_process').execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-X', 'utf8', '../backend/bin/desk.py', 'web'], {stdio:'inherit'})\"",
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "format": "prettier --write app"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.10.0",
+    "@tanstack/react-query": "^5.101.2",
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.23.0",
+    "motion": "^15.0.3",
+    "next": "16.2.10",
+    "radix-ui": "1.6.1",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1",
+    "tailwind-merge": "^3.7.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "4.3.2",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^9",
+    "eslint-config-next": "16.2.10",
+    "prettier": "^3.9.4",
+    "tailwindcss": "4.3.2",
+    "typescript": "^5"
+  }
+}

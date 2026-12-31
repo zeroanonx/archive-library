@@ -8,3 +8,9 @@ __pycache__/
 *.log
 library.json
 archived_sessions/
+
+.ruff_cache/
+.pnpm-store/
+/dist/
+plugins/archive-desk/skills/archive-desk/web/out/
+plugins/archive-desk/skills/archive-desk/scripts/archive_desk/

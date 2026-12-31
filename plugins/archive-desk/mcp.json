@@ -7,7 +7,7 @@
       "args": [
         "-X",
         "utf8",
-        "./skills/archive-desk/scripts/mcp_server.py",
+        "../../backend/bin/mcp_server.py",
         "--full"
       ],
       "cwd": "./"

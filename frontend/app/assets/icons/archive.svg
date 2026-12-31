@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72" width="256" height="256" role="img" aria-label="Archive Desk">
+  <rect width="72" height="72" rx="23" fill="#292929"/>
+  <g fill="none" stroke="#fff" stroke-width="3.4" stroke-linejoin="round" stroke-linecap="round">
+    <rect x="18.5" y="20.5" width="35" height="8.75" rx="1.5"/>
+    <path d="M22.5 29.25V49a3 3 0 0 0 3 3h21a3 3 0 0 0 3-3V29.25M32.5 36h7"/>
+  </g>
+</svg>
