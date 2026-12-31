@@ -66,6 +66,11 @@ class RetrievalTest(unittest.TestCase):
             )
         )
 
+    def test_explore_cli(self):
+        self.write("a", "做信息变更", "已修改")
+        result = self.cli("search", "--explore", "信息变更", "--field", "提问")
+        self.assertEqual(result["total"], 1)
+
     def test_layers_and_alias(self):
         for name in ("a", "b"):
             self.write(

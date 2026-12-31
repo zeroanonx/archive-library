@@ -28,12 +28,14 @@ export function Toggle(props: {
  * @param props 指向已收录的完整 ID
  * @return 返回阅读区的链接
  */
-export function Source(props: { id: string }) {
+export function Source(props: { id: string; line?: number | null }) {
   return (
     <button
       className="text-accent underline underline-offset-4"
       onClick={() => {
         sessionStorage.setItem("archive-target", props.id);
+        if (props.line)
+          sessionStorage.setItem("archive-line", props.id + ":" + props.line);
         location.assign("/");
       }}
     >

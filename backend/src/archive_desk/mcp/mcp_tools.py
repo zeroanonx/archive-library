@@ -16,7 +16,9 @@ from archive_desk.integrations import origins, sources
 from archive_desk.mcp.schemas import GUARDED, TOOLS, validate
 from archive_desk.paths import BIN
 from archive_desk.services import (
+    catalog,
     collection,
+    explore,
     host_tasks,
     insights,
     maintenance,
@@ -65,6 +67,30 @@ def page(rows, args):
 
 
 def read(db, path, config, key, args):
+    if key == "jobs":
+        return host_tasks.jobs(db, path)
+    if key == "facets":
+        return catalog.facets(db)
+    if key in ("context", "timeline", "related"):
+        if key == "context":
+            return explore.context(db, args)
+        return explore.search(db, {**args, "timeline": key == "timeline"})
+    if key in ("topics", "rules", "decisions", "preferences", "cards", "taxonomy"):
+        kind = {
+            "topics": "专题",
+            "rules": "开发规范",
+            "decisions": "技术决策",
+            "preferences": "个人偏好",
+        }.get(key, args.get("kind", ""))
+        rows = [
+            card
+            for card in catalog.cards(db, kind)
+            if (key != "taxonomy" or card["kind"] in ("分类", "标签"))
+            and (not args.get("status") or card["status"] == args["status"])
+            and args.get("q", "").casefold()
+            in (card["title"] + card["body"]).casefold()
+        ]
+        return page(rows, {"limit": 20, **args})
     if key == "messages" and not args.get("q"):
         # Project only the requested page before reconstructing image references.
         db.execute("BEGIN")
@@ -204,6 +230,30 @@ def read(db, path, config, key, args):
             f.write(data)
         return {"path": f.name, "mimeType": mime, "bytes": len(data)}
     else:
+        if key == "library" and "ticket" in args:
+            db.execute("BEGIN")
+            result = query(db, "/library", {}, config["name"])
+            versions = {}
+            for project, uid, signature in db.execute(
+                "SELECT coalesce(project,''),id,signature FROM tasks ORDER BY id"
+            ):
+                versions.setdefault(project, []).append((uid, signature))
+            changed = host_tasks.delta(
+                path,
+                "projects",
+                args["ticket"],
+                "projects",
+                [{"id": p["path"], "n": p["n"]} for p in result["projects"]],
+                versions,
+            )
+            paths = {r["id"] for r in changed}
+            result["projects"] = [p for p in result["projects"] if p["path"] in paths]
+            for field in ("names", "chineseNames"):
+                if field in result:
+                    result[field] = {
+                        k: v for k, v in result[field].items() if k in paths
+                    }
+            return result
         result = query(db, "/" + key, args, config["name"])
         return {"pictures": result} if key == "pictures" else result
     if args.get("source"):
@@ -346,6 +396,17 @@ def call(name, arguments):
     if key == "discover":
         return cli("sessions", *["--" + k + "=" + str(v) for k, v in args.items()])
     if key in (
+        "context",
+        "timeline",
+        "related",
+        "facets",
+        "jobs",
+        "topics",
+        "rules",
+        "decisions",
+        "preferences",
+        "cards",
+        "taxonomy",
         "clients",
         "library",
         "overview",

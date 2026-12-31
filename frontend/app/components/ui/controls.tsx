@@ -1,3 +1,4 @@
+import { ProjectLabel } from "@/components/ui/project-label";
 import { cn } from "@/lib";
 import { projectName } from "@/utils";
 import { useEffect, useRef, useState, useId } from "react";
@@ -160,6 +161,7 @@ export function Tick(props: {
 export function ProjectPicker(props: {
   options: Library["projects"];
   names?: Record<string, string>;
+  chineseNames?: Record<string, string>;
   value: string[];
   change: (value: string[]) => void;
 }) {
@@ -172,7 +174,13 @@ export function ProjectPicker(props: {
   const search = useRef<HTMLInputElement>(null);
   const list = useId();
   const matches = options.filter((p) =>
-    (p.path + " " + projectName(p.path, props.names))
+    (
+      p.path +
+      " " +
+      projectName(p.path, props.names) +
+      " " +
+      (props.chineseNames?.[p.path] || "")
+    )
       .toLowerCase()
       .includes(term.trim().toLowerCase())
   );
@@ -257,11 +265,13 @@ export function ProjectPicker(props: {
       >
         <Folder size={16} />
         <span className="truncate">
-          {value.length > 1
-            ? "已选 " + value.length + " 个项目"
-            : value.length
-              ? projectName(value[0], props.names)
-              : "选择项目"}
+          {value.length > 1 ? (
+            "已选 " + value.length + " 个项目"
+          ) : value.length ? (
+            <ProjectLabel path={value[0]} library={props} />
+          ) : (
+            "选择项目"
+          )}
         </span>
         <ChevronDown size={16} className="ml-auto" />
       </button>
@@ -323,9 +333,7 @@ export function ProjectPicker(props: {
               >
                 <Folder size={16} />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">
-                    {projectName(path, props.names)}
-                  </span>
+                  <ProjectLabel path={path} library={props} />
                   <small className="block truncate text-muted">
                     {path || "无路径"}
                   </small>

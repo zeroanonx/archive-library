@@ -11,7 +11,7 @@ from archive_desk.core import desk
 from archive_desk.db.schema import schema
 from archive_desk.infrastructure import desktop
 from archive_desk.integrations import sources
-from archive_desk.services import retrieval
+from archive_desk.services import explore, retrieval
 
 
 def output(value):
@@ -46,6 +46,11 @@ def main():
     setup.add_argument("--name", required=True)
     setup.add_argument("--directory", required=True)
     query = sub.add_parser("search")
+    query.add_argument("--explore", help="综合检索词，可为空串")
+    for k in ("tag", "field", "branch", "date", "status", "kind", "related"):
+        query.add_argument("--" + k, default="")
+    for k in ("starred", "pinned", "vector", "boost"):
+        query.add_argument("--" + k, action="store_true")
     sub.add_parser("index")
     history = sub.add_parser("source")
     history.add_argument("--repo", required=True)
@@ -76,6 +81,7 @@ def main():
     for key, default in (
         ("id", ""),
         ("project", ""),
+        ("category", ""),
         ("start", "0000"),
         ("end", "9999"),
     ):
@@ -233,7 +239,16 @@ def main():
             else:
                 result = desk.sync(db, directory, args, initial)
             if args.cmd == "search":
-                result.update(desk.search(db, args))
+                if args.explore is not None:
+                    db.row_factory = sqlite3.Row
+                    result.update(
+                        explore.search(
+                            db,
+                            {**vars(args), "q": args.explore, "skip": args.result_skip},
+                        )
+                    )
+                else:
+                    result.update(desk.search(db, args))
         except sources.ERRORS as exc:
             parser.error(str(exc))
         if args.cmd == "setup":

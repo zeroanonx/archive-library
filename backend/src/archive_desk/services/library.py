@@ -5,17 +5,25 @@ import sqlite3
 from archive_desk.core import desk
 from archive_desk.integrations import sources
 from archive_desk.services import (
+    catalog,
     collection,
+    explore,
     insights,
-    maintenance,
     manage,
     pictures,
+    project_names,
 )
 
 
 def query(db, route, params, name):
     """Keep message bodies out of list responses and bind all search values."""
     db.row_factory = sqlite3.Row
+    if route == "/explore":
+        return explore.search(db, params)
+    if route == "/facets":
+        return catalog.facets(db)
+    if route == "/cards":
+        return {"rows": catalog.cards(db, params.get("kind", ""))}
     if route == "/cleanup":
         db.execute("BEGIN")
         return collection.review(
@@ -46,7 +54,12 @@ def query(db, route, params, name):
         clients, pending = sources.connections(db)
         return {
             "name": name,
-            **({"names": names} if (names := maintenance.project_names(db)) else {}),
+            **(
+                {"names": names}
+                if (names := project_names.read(db, "project:"))
+                else {}
+            ),
+            **({"chineseNames": cn} if (cn := project_names.read(db)) else {}),
             "projects": [dict(row) for row in projects],
             "clients": sorted(clients),
             "chooseClients": pending,

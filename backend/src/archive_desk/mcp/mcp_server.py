@@ -14,14 +14,22 @@ from archive_desk.core import desk
 from archive_desk.infrastructure import upgrade
 from archive_desk.integrations import sources
 from archive_desk.mcp import mcp_tools
-from archive_desk.mcp.schemas import TOOLS
+from archive_desk.mcp.schemas import FILTERS, TOOLS, obj
 
 FIELDS = {
+    "filters": {
+        **obj({}, FILTERS),
+        "description": "独立综合检索模式，只传 filters。q 为检索词，field 为标题、项目、摘要、结论、标签、文件、知识、提问、回答、补丁、接口、错误、符号、工单、链接、附件、图片文字或提交。多个分类、标签或客户端用 | 分隔。vector 为本地词项向量。",
+    },
     "recent": {"type": "boolean"},
     "excerpts": {"type": "integer", "minimum": 0},
+    "category": {
+        "type": "string",
+        "description": "精确匹配知识中心分类，可单用或组合项目与关键词。",
+    },
     "question": {
         "type": "string",
-        "description": "请你提取检索短语，项目范围用 project。每个同义表达分别查询。",
+        "description": "请你提取检索短语，project 支持中文名称或原路径。同名时按返回的 project 分列，回答标明 chineseName 和项目短名。每个同义表达分别查询。",
     },
     "result_skip": {
         "type": "integer",
@@ -51,7 +59,19 @@ TOOL = {
 def query(args):
     if not isinstance(args, dict) or args.keys() - FIELDS.keys():
         raise ValueError("Invalid fields")
+    if "filters" in args:
+        if len(args) != 1:
+            raise ValueError("综合检索仅传 filters")
+        mcp_tools.validate(args["filters"], FIELDS["filters"])
+        config = json.loads(desk.CONFIG.read_text(encoding="utf-8"))
+        path = Path(config["directory"]) / desk.DB
+        if path.is_symlink():
+            raise ValueError("Invalid index")
+        with closing(sources.readonly(path)) as db:
+            db.row_factory = sqlite3.Row
+            return mcp_tools.explore.search(db, args["filters"])
     opts = {
+        "category": "",
         "question": "",
         "stage": "summary",
         "turn": 0,
@@ -86,7 +106,7 @@ def query(args):
         or not all(isinstance(w, str) for w in opts["words"])
         or any(
             not isinstance(opts[k], str)
-            for k in FIELDS
+            for k in FIELDS.keys() - {"filters"}
             if k
             not in (
                 "words",
@@ -168,7 +188,7 @@ def handle(req, *, full=False):
             if version in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
             else "2025-11-25",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "archive-desk", "version": "1.4.1"},
+            "serverInfo": {"name": "archive-desk", "version": "1.5.0"},
         }
         if full:
             result["instructions"] = (

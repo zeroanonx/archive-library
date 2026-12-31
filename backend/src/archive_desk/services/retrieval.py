@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from archive_desk.integrations import clients
-from archive_desk.services import insights
+from archive_desk.services import catalog, insights, project_names
 
 CHINESE = re.compile(r"[\u3400-\u9fff]+")
 IDENTIFIER = re.compile(r"[a-z0-9_]+")
@@ -117,6 +117,7 @@ def refresh(db):
                 )
             db.execute("DELETE FROM dirty_turns WHERE uid=?", (uid,))
         insights.refresh(db, locations)
+        catalog.refresh(db)
 
 
 def aliases(db):
@@ -127,8 +128,7 @@ def aliases(db):
     return {}
 
 
-def normalize(value):
-    return "".join(value.casefold().split())
+normalize = project_names.normalize
 
 
 def set_aliases(db, project, names):
@@ -146,15 +146,26 @@ def set_aliases(db, project, names):
     return aliases(db)
 
 
-def resolve(db, question, project):
-    mapping = aliases(db)
+def resolve(db, question, project, names):
+    mapping = {project_names.normalize(name): name for name in names.values()}
+    for value in project_names.read(db, "project:").values():
+        mapping.setdefault(normalize(value), value)
+    for card in catalog.cards(db, "逻辑项目"):
+        if card["status"] == "当前有效":
+            for value in [card["title"], *card["aliases"]]:
+                mapping[normalize(value)] = value
+    mapping.update(aliases(db))
     project = mapping.get(normalize(project), project)
     text = question.casefold().strip()
     for name in sorted(mapping, key=len, reverse=True):
-        if project and project != mapping[name]:
+        if (
+            project
+            and project != mapping[name]
+            and normalize(names.get(project, "")) != name
+        ):
             continue
         if name in normalize(text):
-            project = mapping[name]
+            project = project or mapping[name]
             text = re.sub(r"\s*".join(map(re.escape, name)), "", text).strip()
             break
     text = re.sub(r"(?<![a-z0-9])\s+|\s+(?![a-z0-9])", "", " ".join(text.split()))
@@ -231,18 +242,26 @@ def code_neighbors(db, lexical):
     return neighbors
 
 
-def candidates(db, terms, project, args):
+def candidates(db, terms, project, args, paths):
     # Only generated tokens reach MATCH. Raw questions never become FTS syntax.
+    category = getattr(args, "category", "")
+    ids = insights.category_ids(db, category)
     match = " OR ".join(f'"{t}"' for t in sorted(terms))
     sql = """SELECT t.*, r.first,r.last,r.time,r.request,r.summary, turn_terms.terms
              FROM turn_terms JOIN turns r ON r.rowid=turn_terms.rowid
              JOIN tasks t ON t.id=r.uid WHERE turn_terms MATCH ?"""
     for row in db.execute(sql, (match,)):
         uid = row["id"]
+        if ids is not None and uid not in ids:
+            continue
         source = uid.partition(":")[0] if ":" in uid else "codex"
         if args.source and args.source != source or not uid.startswith(args.id):
             continue
-        if project.casefold() not in (row["project"] or "").casefold():
+        if (
+            row["project"] not in paths
+            if paths
+            else project.casefold() not in (row["project"] or "").casefold()
+        ):
             continue
         if args.turn and args.turn != row["first"]:
             continue
@@ -280,7 +299,9 @@ def evidence(rows, text, query, args):
 
 
 def search(db, args):
-    project, text = resolve(db, args.question, args.project)
+    names = project_names.read(db)
+    project, text = resolve(db, args.question, args.project, names)
+    paths = catalog.project_scope(db, project)
     query = features(text)
     if not query:
         raise ValueError("请提供项目之外的需求关键词")
@@ -295,7 +316,7 @@ def search(db, args):
     norm = math.sqrt(sum(v * v for v in weights.values()))
     neighbors = code_neighbors(db, query)
     hits = []
-    for row, source in candidates(db, query | neighbors.keys(), project, args):
+    for row, source in candidates(db, query | neighbors.keys(), project, args, paths):
         request, summary = row["request"], row["summary"]
         terms = set(row["terms"].split())
         rows = None
@@ -361,6 +382,10 @@ def search(db, args):
                 "last",
             )
         }
+        if getattr(args, "category", ""):
+            item["category"] = args.category
+        if row["project"] in names:
+            item["chineseName"] = names[row["project"]]
         item.update(
             source=source,
             location="ordinal"

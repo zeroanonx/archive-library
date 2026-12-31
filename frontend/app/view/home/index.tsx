@@ -1,4 +1,8 @@
 "use client";
+import { useToast } from "@/components/ui/toast";
+
+import { ProjectLabel } from "@/components/ui/project-label";
+import { TaskProgress } from "@/components/ui/task-progress";
 import { projectName } from "@/utils";
 import { useState, useEffect, useRef } from "react";
 import {
@@ -56,7 +60,12 @@ function Projects(props: {
   const [filter, setFilter] = useState("");
   const projects = library?.projects || [];
   const matches = projects.filter((p) =>
-    (p.path + " " + projectName(p.path, library?.names))
+    [
+      p.path,
+      projectName(p.path, library?.names),
+      library?.chineseNames?.[p.path],
+    ]
+      .join(" ")
       .toLowerCase()
       .includes(filter.trim().toLowerCase())
   );
@@ -111,9 +120,7 @@ function Projects(props: {
               onClick={() => choose("/" + path)}
             >
               <Icon size={16} />
-              <span className="truncate">
-                {projectName(path, library?.names)}
-              </span>
+              <ProjectLabel path={path} library={library} />
               <span className="ml-auto">{n}</span>
             </button>
           );
@@ -221,9 +228,16 @@ export default function Home() {
   );
   const chosen = rows.filter((row) => ids.includes(row.id));
   const active = rows.find((r) => r.id === selected) || rows[0];
+  const notify = useToast();
   const mark = useMutation({
     mutationFn: manage,
-    onSuccess: () => client.invalidateQueries({ queryKey: ["sessions"] }),
+    onSuccess: (_, change) => {
+      notify(
+        (change.value ? "已" : "已取消") +
+          (change.field === "starred" ? "收藏" : "置顶")
+      );
+      return client.invalidateQueries({ queryKey: ["sessions"] });
+    },
   });
   const error = library.error || sessions.error;
   // 快捷键不接管输入框、弹窗、组合键或正在进行的批量操作。
@@ -310,7 +324,15 @@ export default function Home() {
           (reading ? "hidden md:flex" : "flex")
         }
       >
-        <div className="px-4 pt-5 pb-2 border-b border-line">
+        <div className="relative px-4 pt-5 pb-2 border-b border-line">
+          {(busy > 0 || mark.isPending) && (
+            <div className="absolute inset-x-4 bottom-0">
+              <TaskProgress
+                compact
+                label={mark.isPending ? "正在保存会话标记" : "正在刷新会话"}
+              />
+            </div>
+          )}
           <div className="flex items-center gap-2 mb-4">
             <button
               className="icon lg:hidden"
@@ -326,12 +348,12 @@ export default function Home() {
                 if (isBackdrop(e)) drawer.current?.close();
               }}
               aria-label="项目目录"
-              className="m-0 h-dvh max-h-none w-[min(85vw,310px)] backdrop:bg-black/35"
+              className="m-0 h-dvh max-h-none w-[min(88vw,320px)] rounded-r-2xl shadow-xl backdrop:bg-black/35"
             >
               <button
                 onClick={() => drawer.current?.close()}
                 aria-label="关闭"
-                className="absolute top-6 right-3 p-2 text-muted"
+                className="icon absolute top-5 right-3"
               >
                 <X size={18} />
               </button>
@@ -341,11 +363,13 @@ export default function Home() {
               className="truncate text-lg font-semibold"
               title={project.slice(1)}
             >
-              {keyword
-                ? "搜索结果"
-                : project
-                  ? projectName(project.slice(1), library.data?.names)
-                  : "全部会话"}
+              {keyword ? (
+                "搜索结果"
+              ) : project ? (
+                <ProjectLabel path={project.slice(1)} library={library.data} />
+              ) : (
+                "全部会话"
+              )}
             </h2>
             <span
               id="count"
@@ -567,9 +591,10 @@ export default function Home() {
                         !project && (
                           <>
                             <Folder size={13} />
-                            <span className="truncate">
-                              {projectName(row.project, library.data?.names)}
-                            </span>
+                            <ProjectLabel
+                              path={row.project}
+                              library={library.data}
+                            />
                           </>
                         )
                       )}
@@ -649,6 +674,7 @@ export default function Home() {
           <Reader
             key={JSON.stringify([active.id, keyword])}
             names={library.data?.names}
+            chineseNames={library.data?.chineseNames}
             session={active}
             keyword={keyword}
           />
@@ -656,7 +682,7 @@ export default function Home() {
           <div className="m-auto text-muted text-center">
             <Inbox size={34} className="mx-auto mb-4 text-accent" />
             {sessions.isPending
-              ? "正在查询…"
+              ? null
               : filtered
                 ? "尝试其他关键词或项目"
                 : "收录会话后，可在这里阅读原文"}

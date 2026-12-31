@@ -20,6 +20,12 @@
 @layer base {
   :root {
     color-scheme: light;
+    --control-height: 34px;
+  }
+  @media (width < 48rem) {
+    :root {
+      --control-height: 40px;
+    }
   }
   :root[data-mode="system"] {
     color-scheme: light dark;
@@ -51,7 +57,7 @@
   }
 
   body {
-    @apply text-ink text-[13px] antialiased;
+    @apply text-[13px] antialiased;
   }
   button,
   summary {
@@ -61,13 +67,11 @@
       color 0.15s,
       box-shadow 0.15s;
   }
-  button:focus-visible,
-  input:focus-visible,
-  summary:focus-visible {
+  :is(a, button, input, textarea, select, summary):focus-visible {
     outline: 2px solid var(--color-accent);
     outline-offset: -2px;
   }
-  label:focus-within input {
+  .desk label:focus-within > input[type="search"] {
     outline: none;
   }
   input {
@@ -149,11 +153,6 @@
   .client-menu button[aria-pressed="true"] {
     @apply text-accent bg-wash font-semibold;
   }
-  .session[aria-current="true"] {
-    box-shadow: inset 0 0 0 1px
-      color-mix(in srgb, var(--color-accent) 16%, transparent);
-  }
-
   .directory {
     @apply bg-[light-dark(#f8f8f8,#191919)] border-r border-line;
   }
@@ -161,7 +160,7 @@
     @apply ring-1 ring-line text-muted;
   }
   .folder {
-    @apply flex items-center gap-2.5 px-3 h-10 shrink-0 rounded-lg text-left text-ink hover:bg-wash;
+    @apply flex items-center gap-2.5 px-3 min-h-10 py-2 shrink-0 rounded-lg text-left text-ink hover:bg-wash;
   }
   .knowledge-link {
     @apply flex items-center gap-2.5 px-3 h-10 rounded-lg text-sm font-medium text-ink bg-surface border border-line hover:text-accent hover:bg-wash transition-colors;
@@ -169,14 +168,14 @@
   .folder svg {
     color: var(--color-muted);
   }
-  .folder span:last-child {
+  .folder > span:last-child {
     @apply text-xs text-muted tabular-nums;
   }
   .folder[aria-current="true"] {
     @apply bg-wash text-accent font-medium;
   }
   .folder[aria-current="true"] svg,
-  .folder[aria-current="true"] span:last-child {
+  .folder[aria-current="true"] > span:last-child {
     color: inherit;
   }
   .icon {
@@ -200,12 +199,10 @@
   }
   .session[aria-current="true"] {
     @apply bg-wash text-accent;
+    box-shadow: inset 3px 0 var(--color-accent);
   }
   .session[aria-current="true"] > span:first-child {
     font-weight: 600;
-  }
-  .session[aria-current="true"] > span:last-child {
-    color: var(--color-muted);
   }
   article {
     background: var(--color-surface);
@@ -431,28 +428,54 @@
     cursor: zoom-out;
   }
   .lightbox button {
-    @apply absolute top-2 right-2 bg-black/60 rounded-full p-2 text-white;
+    @apply fixed top-4 right-4 bg-black/60 rounded-full size-9 grid place-items-center text-white hover:bg-black/80;
   }
   dialog.manager {
-    @apply m-auto w-[min(94vw,720px)] max-h-[90dvh] rounded-[22px] shadow-2xl text-sm text-ink backdrop:bg-[#171717]/35 backdrop:backdrop-blur-[4px];
+    @apply m-auto w-[min(94vw,480px)] max-h-[90dvh] rounded-2xl shadow-2xl text-sm text-ink backdrop:bg-[#171717]/35 backdrop:backdrop-blur-[4px];
   }
   .manager[data-panel="actions"] {
-    @apply w-[min(94vw,460px)];
+    @apply w-[min(94vw,560px)];
   }
   .manager-body {
     overflow-wrap: anywhere;
   }
   .selection-list {
-    @apply mt-3 rounded-xl bg-soft px-4;
+    @apply mt-2 rounded-lg bg-soft px-3 overscroll-contain;
   }
   .selection-list > div > div:first-child {
-    @apply font-medium leading-6;
+    @apply font-medium leading-5;
   }
   .session-commands {
-    @apply border-t border-line pt-3;
+    @apply grid grid-cols-2 sm:grid-cols-4 gap-2;
   }
   .session-commands > button {
-    @apply flex gap-3 w-full min-h-11 px-3 justify-start items-center rounded-lg bg-transparent text-sm hover:bg-soft;
+    @apply flex gap-1.5 h-(--control-height) px-2 justify-center items-center rounded-lg bg-soft text-[13px] font-medium whitespace-nowrap hover:bg-wash;
+  }
+  .session-commands > button svg.ml-auto {
+    @apply ml-0 size-3;
+  }
+  .archive-commands {
+    @apply flex flex-wrap gap-2 pt-4 border-t border-line;
+  }
+  .archive-commands .danger {
+    @apply ml-auto bg-transparent;
+  }
+  @media (max-width: 480px) {
+    .archive-commands {
+      @apply grid grid-cols-2;
+    }
+    .archive-commands .danger {
+      @apply col-span-full w-full bg-critical/5;
+    }
+  }
+  .export-options {
+    @apply flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px];
+  }
+  .export-options > button {
+    @apply text-[13px] min-h-7;
+  }
+  .export-options > :is(p, div) {
+    @apply w-full;
   }
   .session-commands > button svg {
     @apply size-4 text-muted;
@@ -502,24 +525,24 @@
     animation: appear 0.17s ease-out;
   }
   .manager-title {
-    @apply flex items-center gap-3 px-8 py-5 border-b border-line bg-surface max-sm:px-4 max-sm:py-4;
+    @apply flex items-center gap-2 px-5 py-3 border-b border-line bg-surface max-sm:px-4 shrink-0;
   }
   .manager-title > span {
-    @apply grid place-items-center size-9 rounded-xl bg-wash text-accent;
+    @apply grid place-items-center size-7 rounded-lg bg-wash text-accent;
   }
   dialog .manager-body {
-    @apply overflow-auto px-8 py-7 max-sm:px-4 max-sm:py-5;
+    @apply overflow-auto p-5 max-sm:p-4 overscroll-contain;
   }
   .manager h3 {
-    @apply font-semibold text-[15px] flex items-center gap-2;
+    @apply font-semibold text-[14px] flex items-center gap-2;
   }
   .manager h3 svg {
     color: var(--color-accent);
   }
   .manager p.text-muted {
-    @apply text-[13px] leading-6;
+    @apply text-[12px] leading-5;
   }
-  .manager [role="status"] {
+  .manager .manager-body div[role="status"] {
     @apply bg-soft text-ink px-4 py-3 rounded-lg;
   }
   .stats {
@@ -541,10 +564,13 @@
     margin-top: -6px;
   }
   .act {
-    @apply inline-flex items-center justify-center gap-2 px-4 min-h-10 rounded-[11px] bg-soft border border-transparent text-[13px] font-medium shrink-0 hover:bg-wash hover:text-accent;
+    @apply inline-flex items-center justify-center gap-1.5 px-3 min-h-(--control-height) rounded-lg bg-soft border border-transparent text-[13px] font-medium shrink-0 hover:bg-wash hover:text-accent;
+  }
+  .act:not([role="checkbox"]) {
+    @apply whitespace-nowrap;
   }
   .act svg {
-    @apply size-4;
+    @apply size-[15px] shrink-0;
   }
   .primary {
     @apply bg-accent text-on-accent border-accent hover:bg-accent hover:text-on-accent hover:brightness-90;
@@ -556,7 +582,16 @@
     @apply bg-red-700 text-white border-red-700 hover:bg-red-800 hover:text-white;
   }
   .field {
-    @apply border border-line rounded-[10px] px-3 h-10 bg-surface text-[13px] focus:ring-1 ring-accent;
+    @apply border border-line rounded-lg px-3 h-(--control-height) bg-surface text-[13px] focus:border-accent focus:ring-2 focus:ring-accent/20;
+  }
+  .field:focus-visible {
+    outline: none;
+  }
+  textarea.field {
+    @apply py-2;
+  }
+  :is(input, textarea, select).field {
+    @apply max-md:text-base;
   }
   button.field[aria-expanded="true"] {
     @apply ring-2 ring-accent/20 border-accent;
@@ -629,7 +664,11 @@
     transform: translateX(20px);
   }
   [role="alert"] {
-    @apply fixed bottom-5 left-5 bg-red-900 text-white p-4 rounded-xl;
+    @apply text-critical wrap-anywhere;
+  }
+  .desk > [role="alert"],
+  .desk article [role="alert"] {
+    @apply fixed bottom-5 left-5 z-40 max-w-[90vw] bg-surface border border-line p-3 rounded-lg shadow-md;
   }
   @media (max-width: 640px) {
     .message {
@@ -649,9 +688,6 @@
     .body {
       padding: 8px 0;
       max-width: 97%;
-    }
-    .manager .field {
-      font-size: 16px;
     }
     .manager .act {
       padding-inline: 10px;
@@ -674,5 +710,74 @@
   *::before {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+@layer components {
+  .task-meter {
+    appearance: none;
+    display: block;
+    width: 100%;
+    height: 0.375rem;
+    border: 0;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--color-wash);
+    color: var(--color-accent);
+  }
+  .task-meter::-webkit-progress-bar {
+    background: transparent;
+  }
+  .task-meter::-webkit-progress-value {
+    background: currentColor;
+    border-radius: inherit;
+    transition: width 240ms ease-out;
+  }
+  .task-meter::-moz-progress-bar {
+    background: currentColor;
+    border-radius: inherit;
+  }
+  .task-meter:indeterminate::-moz-progress-bar {
+    background: transparent;
+  }
+  .task-meter:indeterminate::-webkit-progress-value {
+    background: transparent;
+  }
+}
+
+.filter-select {
+  @apply flex w-full min-w-0 items-center gap-2 rounded-lg border border-line px-3 min-h-(--control-height) bg-surface text-[13px] text-ink hover:border-muted data-[state=open]:border-accent data-[state=open]:ring-2 data-[state=open]:ring-accent/20;
+}
+.filter-options {
+  @apply z-50 flex flex-col rounded-xl border border-line bg-surface p-1.5 text-ink shadow-xl;
+  width: min(
+    max(var(--radix-popover-trigger-width), 175px),
+    calc(100vw - 24px)
+  );
+  max-height: min(320px, var(--radix-popover-content-available-height));
+}
+.filter-options button {
+  @apply flex w-full items-center justify-between gap-3 rounded-lg text-left text-[13px] p-2 hover:bg-soft aria-pressed:bg-wash aria-pressed:text-accent;
+}
+
+.desk-notices {
+  @apply fixed inset-x-0 z-[100] mx-auto w-fit max-w-[calc(100vw-2rem)] list-none;
+  top: max(16px, env(safe-area-inset-top));
+}
+.desk-toast {
+  @apply flex items-center gap-2 max-w-md border border-line rounded-xl pl-3 pr-1.5 py-1.5 bg-surface text-ink text-[13px] leading-5 shadow-lg wrap-anywhere;
+}
+.desk-toast > svg {
+  @apply shrink-0 text-accent;
+}
+.desk-toast[data-error] > svg {
+  @apply text-critical;
+}
+.desk-toast .icon {
+  @apply shrink-0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .desk-toast {
+    animation: appear 150ms ease-out;
   }
 }

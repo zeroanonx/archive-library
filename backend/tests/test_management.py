@@ -173,6 +173,100 @@ class ManagementTest(unittest.TestCase):
         )
         self.assertFalse(self.rows())
 
+    def test_feedback_progress(self):
+        self.act("host_begin", kind="projects")
+        ticket = host_tasks.read(self.path, "projects")["ticket"]
+        args = {"kind": "projects", "ticket": ticket, "report": "核对"}
+        self.act("feedback", state="running", **args)
+        self.assertNotIn("done", host_tasks.public_task(self.db, self.path, "projects"))
+        for counts in (
+            {"done": 1},
+            {"total": 2},
+            {"done": 3, "total": 2},
+            {"done": 0, "total": 0},
+        ):
+            with self.assertRaises(ValueError):
+                self.act("feedback", state="running", **args, **counts)
+        mcp_tools.call("archive_feedback", dict(args, state="running", done=2, total=5))
+        for row in (
+            host_tasks.public_task(self.db, self.path, "projects"),
+            host_tasks.jobs(self.db, self.path)["rows"][0],
+        ):
+            self.assertEqual((row["done"], row["total"]), (2, 5))
+        self.act("feedback", state="done", **args)
+        self.assertEqual(
+            host_tasks.public_task(self.db, self.path, "projects")["done"], 5
+        )
+
+    def test_host_lifecycle(self):
+        self.act("host_begin", kind="weekly")
+        task = host_tasks.read(self.path, "weekly")
+        args = {"kind": "weekly", "ticket": task["ticket"], "report": "进度"}
+
+        def state():
+            return host_tasks.public_task(self.db, self.path, "weekly")["state"]
+
+        with self.assertRaises(ValueError):
+            self.act("feedback", state="paused", **args)
+        self.act("feedback", state="running", **args)
+        stamp = host_tasks.location(self.path, "weekly").stat().st_mtime
+        with patch.object(host_tasks.time, "time", return_value=stamp + 301):
+            self.assertEqual(state(), "stale")
+            self.assertEqual(
+                host_tasks.jobs(self.db, self.path)["rows"][0]["state"], "stale"
+            )
+            self.act("feedback", state="paused", **args)
+            self.assertEqual(state(), "paused")
+        with self.assertRaises(ValueError):
+            self.act("feedback", state="done", **args)
+        self.act("job_control", kind="weekly", mode="resume", expires=task["expires"])
+        self.act("feedback", state="running", **args)
+        self.assertEqual(state(), "running")
+        self.act("feedback", state="done", **args)
+        self.assertEqual(state(), "done")
+        with patch.object(host_tasks.time, "time", return_value=task["expires"]):
+            self.assertEqual(state(), "expired")
+            self.assertNotIn(
+                "ticket", host_tasks.public_task(self.db, self.path, "weekly")
+            )
+
+    def test_job_control(self):
+        self.act("host_begin", kind="weekly")
+        task = host_tasks.read(self.path, "weekly")
+        args = {"ticket": task["ticket"], "kind": "weekly", "report": "开始"}
+        self.act("feedback", state="running", **args)
+        control = {"kind": "weekly", "expires": task["expires"]}
+        self.act("job_control", mode="pause", **control)
+        with self.assertRaises(ValueError):
+            self.act("feedback", state="done", **args)
+        self.act("job_control", mode="resume", **control)
+        self.act("feedback", state="running", **args)
+        self.act("job_control", mode="cancel", **control)
+        self.assertEqual(
+            host_tasks.jobs(self.db, self.path)["rows"][0]["state"], "cancelled"
+        )
+        with self.assertRaises(ValueError):
+            self.act("feedback", state="done", **args)
+
+    def test_project_deltas(self):
+        self.codex()
+        self.act("sync")
+        for state, count in [("failed", 1), ("done", 1), ("done", 0)]:
+            self.act("host_begin", kind="projects")
+            ticket = host_tasks.read(self.path, "projects")["ticket"]
+            args = {"kind": "projects", "ticket": ticket, "report": "核对"}
+            self.act("feedback", state="running", **args)
+            items = mcp_tools.call("archive_library", {"ticket": ticket})["projects"]
+            self.assertEqual(len(items), count)
+            if count:
+                view = host_tasks.public_task(self.db, self.path, "projects")
+                self.assertEqual((view["done"], view["total"]), (0, count))
+                with self.assertRaises(ValueError):
+                    self.act(
+                        "feedback", state="running", done=1, total=count + 1, **args
+                    )
+            self.act("feedback", state=state, **args)
+
     def test_web_host_feedback(self):
         folder = self.home / "inbox/demo"
         folder.mkdir(parents=True)
@@ -338,7 +432,11 @@ class ManagementTest(unittest.TestCase):
         self.assertEqual(
             host_tasks.selected(self.db, self.path, task["ticket"])["remaining"], 1
         )
+        progress = host_tasks.public_task(self.db, self.path, "selection")
+        self.assertEqual((progress["done"], progress["total"]), (0, 1))
         self.act("annotate", **args, **scope)
+        progress = host_tasks.public_task(self.db, self.path, "selection")
+        self.assertEqual((progress["done"], progress["total"]), (1, 1))
         with self.assertRaises(ValueError):
             self.act("annotate", **args, **scope)
         self.act("feedback", state="done", report="完成", **scope)

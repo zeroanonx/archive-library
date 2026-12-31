@@ -1,4 +1,6 @@
 "use client";
+import { useFilteredList } from "@/components/workspace/list-filters";
+import { TaskProgress } from "@/components/ui/task-progress";
 import { HostTask } from "@/components/host-task";
 import { useState } from "react";
 import { useAction, useDashboard } from "@/hooks";
@@ -11,24 +13,42 @@ export default function Storage() {
   const { data } = useDashboard();
   const job = useAction();
   const [mask, setMask] = useState(false);
+  const actions: Record<string, string> = {
+    delete: "永久删除",
+    purge: "删除候选来源",
+    trash: "移入回收站",
+    recover: "还原",
+    unarchive: "取消归档",
+  };
+  const logs = useFilteredList(data?.logs || [], {
+    placeholder: "搜索操作、会话或日期",
+    text: (r) => [r.at, r.id, r.title, r.result, actions[r.action]],
+    fields: { 操作类型: (r) => actions[r.action] || r.action },
+  });
+  const issues = useFilteredList(data?.issues || [], {
+    placeholder: "搜索异常原因或会话 ID",
+    text: (r) => [r.id, r.reason],
+  });
   if (!data) return null;
   return (
     <fieldset className="space-y-5 min-w-0" disabled={job.isPending}>
-      {job.isPending && <p role="status">处理中，请保持页面打开…</p>}
+      {job.isPending && <TaskProgress label="正在处理，请保持页面打开" />}
       {job.error && <p role="alert">{job.error.message}</p>}
-      {job.data && (
-        <div className="hub-card" role="status">
-          <p>{job.data.message}</p>
-          {job.data.path && (
-            <button
-              className="act"
-              onClick={() => job.mutate({ action: "open-directory" })}
-            >
-              打开知识库目录
-            </button>
-          )}
-        </div>
-      )}
+      {job.data &&
+        (job.data.path ||
+          ["sync", "backup", "package"].includes(job.variables.action)) && (
+          <div className="hub-card" role="status">
+            <p>{job.data.message}</p>
+            {job.data.path && (
+              <button
+                className="act"
+                onClick={() => job.mutate({ action: "open-directory" })}
+              >
+                打开知识库目录
+              </button>
+            )}
+          </div>
+        )}
       <section className="hub-card">
         <div className="hub-row">
           <h2 className="flex-1">同步异常 · {data.issues.length}</h2>
@@ -47,11 +67,14 @@ export default function Storage() {
           设置。
         </p>
         <HostTask kind="sync" />
-        {data.issues.map((r, i) => (
+        {!!data.issues.length && issues.controls}
+        {issues.active && !issues.matched.length && <p>暂无匹配异常</p>}
+        {issues.page.map((r, i) => (
           <p key={i}>
             {r.id} · {r.reason}
           </p>
         ))}
+        {issues.pager}
       </section>
       <section className="hub-card">
         <h2>Markdown 导出</h2>
@@ -151,27 +174,18 @@ export default function Storage() {
       <details className="hub-card">
         <summary>最近操作 · {data.logs.length}</summary>
         <div className="hub-list">
-          {data.logs.map((r, i) => (
+          {!!data.logs.length && logs.controls}
+          {logs.active && !logs.matched.length && <p>暂无匹配操作</p>}
+          {logs.page.map((r, i) => (
             <div key={i}>
               <b>{r.title || r.id}</b>
               <p>
-                {r.at} ·{" "}
-                {
-                  (
-                    {
-                      delete: "永久删除",
-                      purge: "删除候选来源",
-                      trash: "移入回收站",
-                      recover: "还原",
-                      unarchive: "取消归档",
-                    } as Record<string, string>
-                  )[r.action]
-                }{" "}
-                · {r.result}
+                {r.at} · {actions[r.action] || r.action} · {r.result}
               </p>
             </div>
           ))}
         </div>
+        {logs.pager}
       </details>
     </fieldset>
   );

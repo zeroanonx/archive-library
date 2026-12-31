@@ -17,7 +17,14 @@ from archive_desk.db.schema import schema
 from archive_desk.infrastructure import desktop, upgrade
 from archive_desk.integrations import origins, sources
 from archive_desk.paths import SKILL as ACTIVE_SKILL
-from archive_desk.services import host_tasks, insights, maintenance, pictures, retrieval
+from archive_desk.services import (
+    catalog,
+    host_tasks,
+    insights,
+    maintenance,
+    pictures,
+    retrieval,
+)
 
 
 def backups(directory):
@@ -166,6 +173,22 @@ def restore(db, directory, name):
                 db.execute(
                     f"INSERT INTO main.{table} SELECT * FROM snapshot.{table} WHERE id NOT IN (SELECT id FROM deleted)"
                 )
+        catalog.schema(db)
+        for table in ("cards", "taxonomy"):
+            if db.execute(
+                "SELECT 1 FROM snapshot.sqlite_master WHERE name=?", (table,)
+            ).fetchone():
+                db.execute(f"DELETE FROM main.{table}")
+                db.execute(f"INSERT INTO main.{table} SELECT * FROM snapshot.{table}")
+        if db.execute(
+            "SELECT 1 FROM snapshot.sqlite_master WHERE name='archive_options'"
+        ).fetchone():
+            db.execute(
+                "DELETE FROM main.archive_options WHERE key GLOB 'project:*' OR key GLOB 'project-cn:*'"
+            )
+            db.execute(
+                "INSERT INTO main.archive_options SELECT * FROM snapshot.archive_options WHERE key GLOB 'project:*' OR key GLOB 'project-cn:*'"
+            )
         db.execute("DELETE FROM excluded")
         db.execute("INSERT INTO excluded SELECT * FROM snapshot.excluded")
 
@@ -300,6 +323,15 @@ def execute(path, body, progress=None):
                     raise ValueError("无法打开知识库文件夹，请在访达中前往所示路径")
                 return {"message": "已在访达中打开知识库文件夹"}
             schema(db)
+            if action == "job_control":
+                return host_tasks.control(path, body)
+            if action in ("save_card", "classify"):
+                catalog.schema(db)
+                return (
+                    catalog.save(db, body)
+                    if action == "save_card"
+                    else catalog.classify(db, body)
+                )
             if action == "preflight":
                 return origins.preflight(db, path.parent, body)
             if action == "package":
@@ -309,7 +341,7 @@ def execute(path, body, progress=None):
                 return {"message": "摘要与需求索引已更新"}
             if action == "host_begin":
                 rows = []
-                if body["kind"] == "selection":
+                if body["kind"] == "selection" or body["kind"] in host_tasks.SCOPED:
                     for row in body["rows"]:
                         if not db.execute(
                             "SELECT 1 FROM tasks t JOIN insights i USING(id,signature) WHERE t.id=? AND t.signature=?",
@@ -341,6 +373,9 @@ def execute(path, body, progress=None):
                     if task["full"]:
                         task["position"] += 1
                         host_tasks.store(path, body["kind"], task)
+                    else:
+                        # Incremental writes also signal activity without rewriting the prompt.
+                        host_tasks.location(path, body["kind"]).touch()
                     return result
                 return insights.save(db, body)
             if action == "ai_policy":
@@ -352,18 +387,53 @@ def execute(path, body, progress=None):
                         ("1" if body["enabled"] else "0",),
                     )
                 return {"message": "已保存 AI 整理设置"}
-            if action == "project-name":
-                name = body["name"].strip()
-                key = "project:" + body["project"]
-                if len(name) > 60:
-                    raise ValueError("名称最多 60 字")
+            if action == "project_names":
+                changes = body["changes"]
+                if not isinstance(changes, list) or not changes or len(changes) > 500:
+                    raise ValueError("请一次选择 1 至 500 个项目")
+                seen = set()
                 with db:
-                    if name:
+                    for item in changes:
+                        project = item["project"]
+                        name = item["chineseName"].strip()
+                        if not project or project in seen or not 1 <= len(name) <= 60:
+                            raise ValueError("请检查项目是否重复及中文名长度")
+                        seen.add(project)
+                        key = "project-cn:" + project
+                        current = db.execute(
+                            "SELECT value FROM archive_options WHERE key=?", (key,)
+                        ).fetchone()
+                        if (current[0] if current else "") != item[
+                            "previous"
+                        ] or not db.execute(
+                            "SELECT 1 FROM tasks WHERE project=? LIMIT 1", (project,)
+                        ).fetchone():
+                            raise ValueError("项目或中文名称已变化，请重新核对")
                         db.execute(
                             "REPLACE INTO archive_options VALUES(?,?)", (key, name)
                         )
-                    else:
-                        db.execute("DELETE FROM archive_options WHERE key=?", (key,))
+                return {"message": f"已保存 {len(changes)} 个项目的中文名称"}
+            if action == "project-name":
+                project = body["project"]
+                if not isinstance(project, str) or not project:
+                    raise ValueError("项目路径不能为空")
+                fields = {"project:": body["name"]}
+                if "chineseName" in body:
+                    fields["project-cn:"] = body["chineseName"]
+                with db:
+                    for prefix, value in fields.items():
+                        if not isinstance(value, str) or len(value.strip()) > 60:
+                            raise ValueError("名称须为最多 60 字的文本")
+                        key = prefix + project
+                        if value.strip():
+                            db.execute(
+                                "REPLACE INTO archive_options VALUES(?,?)",
+                                (key, value.strip()),
+                            )
+                        else:
+                            db.execute(
+                                "DELETE FROM archive_options WHERE key=?", (key,)
+                            )
                 return {"message": "已保存显示名称"}
             if action == "backup_policy":
                 keep, folder = body["keep"], body["folder"]

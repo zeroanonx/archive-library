@@ -98,7 +98,7 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(spec["type"], "stdio")
         self.assertTrue((PLUGIN / spec["args"][-2]).is_file())
         tools = self.request("tools/list")["result"]["tools"]
-        self.assertEqual(len({t["name"] for t in tools}), 58)
+        self.assertEqual(len({t["name"] for t in tools}), 72)
         self.assertTrue(
             all(not t["inputSchema"]["additionalProperties"] for t in tools)
         )
@@ -119,6 +119,123 @@ class ProtocolTest(unittest.TestCase):
         self.assertIn(
             "error", self.request("tools/call", name="archive_sync", arguments={})
         )
+
+    def test_project_chinese_names(self):
+        self.setup_library()
+        folder = self.library / "inbox" / "fixture"
+        folder.mkdir(parents=True, exist_ok=True)
+        for i in range(3):
+            (folder / f"{i}.jsonl").write_text(
+                json.dumps(
+                    {
+                        "project": f"/work/app{i}",
+                        "role": "user",
+                        "content": "支付修复",
+                        "timestamp": "2026-10-01T12:00:00",
+                    }
+                )
+                + "\n"
+            )
+        self.call("sync")
+        changes = [
+            {"project": f"/work/app{i}", "previous": "", "chineseName": "应用 H5"}
+            for i in range(2)
+        ]
+        self.assertTrue(
+            self.call("project_names", changes=changes)["confirmation_required"]
+        )
+        self.assertNotIn("chineseNames", self.call("library"))
+        self.confirmed("project_names", changes=changes)
+        self.assertEqual(len(self.call("library")["chineseNames"]), 2)
+        self.assertEqual(
+            self.call("search", category="待 AI 分类", excerpts=0)["total"], 3
+        )
+        self.assertEqual(
+            self.call("search", question="应用 H5 支付", category="待 AI 分类")[
+                "total"
+            ],
+            2,
+        )
+        self.assertEqual(
+            self.call("search", category="后台开发", words=["支付"])["total"], 0
+        )
+        self.assertEqual(self.call("sessions", project="应用h5")["total"], 2)
+        self.assertEqual(self.call("insights", project="应用 H5")["total"], 2)
+        for params in (
+            {"question": "应用h5 支付修复"},
+            {"project": "应用 H5", "words": ["支付"]},
+        ):
+            result = self.call("search", **params)
+            self.assertEqual(result["total"], 2)
+            self.assertEqual(result["tasks"][0]["chineseName"], "应用 H5")
+        self.assertEqual(
+            self.call("search", project="/work/app0", question="应用 H5 支付修复")[
+                "total"
+            ],
+            1,
+        )
+
+        item = self.call("sessions", project="/work/app0")["rows"][0]
+        self.call(
+            "annotate",
+            id=item["id"],
+            signature=item["signature"],
+            note={
+                "summary": "支付修复",
+                "category": "前端构建排障",
+                "keywords": [],
+                "files": [],
+                "facts": [],
+                "tags": [],
+                "conclusion": "",
+            },
+        )
+        result = self.call(
+            "search", category="前端构建排障", project="应用 H5", question="支付修复"
+        )
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["tasks"][0]["id"], item["id"])
+        self.assertEqual(
+            self.call("search", category="待 AI 分类", excerpts=0)["total"], 2
+        )
+        stale = [dict(changes[0], previous="应用 H5", chineseName="更新"), changes[1]]
+        preview = self.call("project_names", changes=stale)
+        self.call(
+            "project_names",
+            changes=stale,
+            confirm=preview["confirm"],
+            token=preview["token"],
+            fail=True,
+        )
+        self.assertEqual(self.call("library")["chineseNames"]["/work/app0"], "应用 H5")
+
+        filters = {"category": "前端构建排障", "project": "应用 H5", "q": "支付"}
+        self.assertEqual(self.call("search", filters=filters)["total"], 1)
+        self.assertEqual(self.call("context", **filters)["total"], 1)
+        self.assertEqual(self.call("facets")["indexed"], 3)
+        self.confirmed(
+            "classify",
+            rows=[{"id": item["id"], "signature": item["signature"]}],
+            category="排障",
+            tags=["支付"],
+        )
+        self.assertEqual(self.call("timeline", tag="支付")["total"], 1)
+        self.confirmed(
+            "save_card",
+            card={
+                "title": "支付处理",
+                "kind": "专题",
+                "status": "待验证",
+                "body": "检查",
+                "ids": [item["id"]],
+                "paths": [],
+                "aliases": [],
+            },
+        )
+        self.assertEqual(self.call("topics")["total"], 1)
+        self.assertEqual(self.call("jobs")["rows"], [])
+        self.start(full=False)
+        self.assertEqual(self.call("search", filters={"category": "排障"})["total"], 1)
 
     def test_review_then_delete_selected(self):
         self.setup_library()

@@ -1,3 +1,4 @@
+import { TaskProgress } from "@/components/ui/task-progress";
 import { useState } from "react";
 import { Check, Monitor, Moon, Palette, Sun } from "lucide-react";
 import { ToggleGroup } from "radix-ui";
@@ -95,6 +96,7 @@ export function Appearance() {
           </ToggleGroup.Item>
         ))}
       </ToggleGroup.Root>
+      {preference.isPending && <TaskProgress label="正在保存外观" />}
       {preference.error && (
         <p className="text-critical" role="alert">
           外观未同步到本机设置。{preference.error.message}

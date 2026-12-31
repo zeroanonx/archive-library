@@ -1,4 +1,5 @@
 "use client";
+import { TaskProgress } from "@/components/ui/task-progress";
 
 import { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -31,7 +32,7 @@ export function AnalysisPanel(props: { kind: "knowledge" | "cleanup" }) {
     return error ? (
       <p role="alert">{error.message}</p>
     ) : (
-      <p>正在读取复核进度…</p>
+      <TaskProgress label="正在读取复核进度" />
     );
   const done = data.total - data.pending;
   return (
@@ -43,12 +44,12 @@ export function AnalysisPanel(props: { kind: "knowledge" | "cleanup" }) {
           已复核 {done} / {data.total}
         </span>
       </div>
-      <progress
-        className="block w-full h-1.5 accent-accent"
-        value={done}
-        max={data.total || 1}
-        aria-label="全库复核进度"
-      />
+      <TaskProgress
+        compact
+        label="全库复核进度"
+        done={done}
+        total={data.total || 1}
+      />{" "}
       <p className="text-muted">
         {!data.total ? (
           "请先在知识中心更新索引。"
@@ -61,7 +62,9 @@ export function AnalysisPanel(props: { kind: "knowledge" | "cleanup" }) {
           "当前索引都已复核。新增或更新会话后再继续。"
         )}
       </p>
-      {!!data.total && <HostTask kind={props.kind} completed={!pending} />}
+      {!!data.total && (
+        <HostTask kind={props.kind} completed={!pending} progressInParent />
+      )}
       {error && <p role="alert">{error.message}</p>}
     </section>
   );

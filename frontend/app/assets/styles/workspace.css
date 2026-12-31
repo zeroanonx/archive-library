@@ -44,19 +44,18 @@
   @apply mt-5;
 }
 .hub-content {
-  @apply min-w-0 overflow-y-auto px-5 md:px-10 py-8;
+  @apply min-w-0 overflow-y-auto px-5 lg:px-10 py-6;
 }
 .hub-content > div {
-  @apply mx-auto max-w-[960px] space-y-6 pb-16;
+  @apply mx-auto max-w-[960px] space-y-5 max-md:space-y-3 pb-16;
+  /* 本机服务禁止内联样式，工作区入场沿用全局动画和减弱动态效果设置。 */
+  animation: appear 0.2s ease-out;
 }
 .hub-heading {
-  @apply flex flex-wrap items-baseline gap-x-5 gap-y-2 border-b border-line pb-5;
-}
-.hub-heading .hub-kicker {
-  @apply w-full;
+  @apply flex flex-wrap items-baseline gap-x-5 gap-y-1 border-b border-line pb-4;
 }
 .hub-metrics {
-  @apply text-xs text-muted tabular-nums sm:ml-auto;
+  @apply text-xs text-muted tabular-nums md:ml-auto max-md:w-full;
 }
 .hub-manager .manager-body {
   @apply p-0;
@@ -65,7 +64,7 @@
   @apply border-t border-line pt-5;
 }
 .hub-content h1 {
-  @apply text-[27px] tracking-tight font-semibold;
+  @apply text-[24px] tracking-tight font-semibold;
 }
 .hub-content h2 {
   @apply text-base font-semibold;
@@ -77,16 +76,22 @@
   @apply text-critical;
 }
 .hub-kicker {
-  @apply text-xs text-muted flex items-center gap-3;
+  @apply w-full text-xs text-muted flex items-center gap-3;
 }
 .hub-card {
-  @apply p-5 rounded-2xl border border-line space-y-3 min-w-0 wrap-anywhere;
+  @apply p-4 rounded-xl border border-line space-y-3 min-w-0 wrap-anywhere;
+}
+details.hub-card:not([open]) {
+  @apply border-0 bg-soft py-3;
+}
+details.hub-card:not([open]) > summary {
+  @apply mb-0 hover:text-accent;
 }
 .hub-card summary {
   @apply text-sm font-medium;
 }
 .hub-row {
-  @apply flex flex-wrap items-center gap-3;
+  @apply flex flex-wrap items-center gap-2;
 }
 .hub-list {
   @apply divide-y divide-line;
@@ -98,7 +103,7 @@
   @apply inline-flex gap-1 flex-wrap rounded-xl p-1 bg-soft;
 }
 .hub-tabs button {
-  @apply px-3 py-2 rounded-lg text-muted;
+  @apply px-3 min-h-(--control-height) whitespace-nowrap rounded-lg text-muted;
 }
 .hub-tabs [data-active] {
   @apply text-ink bg-surface shadow-sm font-medium;
@@ -112,7 +117,7 @@
 .hub-switch span {
   @apply size-4 bg-white rounded-full transition-transform data-checked:translate-x-4 data-checked:bg-on-accent motion-reduce:transition-none;
 }
-@media (max-width: 760px) {
+@media (width < 48rem) {
   .desk-hub {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
@@ -137,9 +142,6 @@
     @apply col-span-2 mt-3;
   }
   .hub-content {
-    @apply py-5 px-4;
-  }
-  .hub-card {
     @apply p-4;
   }
 }
@@ -149,4 +151,53 @@ button.hub-pill {
 }
 button.hub-pill[aria-pressed="true"] {
   @apply bg-accent text-on-accent;
+}
+
+.list-pages {
+  @apply flex flex-wrap items-center justify-end gap-3 border-t border-line pt-4 text-xs tabular-nums;
+}
+.list-pages .filter-select {
+  @apply w-auto min-h-8 text-xs px-2;
+}
+.list-pages button:not(.filter-select) {
+  @apply grid size-8 place-items-center rounded-lg hover:bg-soft disabled:text-muted disabled:opacity-50;
+}
+.list-pages button[aria-current] {
+  @apply bg-accent text-on-accent;
+}
+@media (max-width: 640px) {
+  .list-pages > div {
+    @apply order-last w-full justify-center;
+  }
+}
+
+.list-filters {
+  @apply flex flex-wrap items-center gap-2 min-w-0;
+}
+.list-filters > .filter-select {
+  @apply flex-1 basis-36;
+}
+.list-search {
+  @apply flex min-w-0 flex-[2_1_14rem] h-(--control-height) gap-2 px-3 items-center text-muted rounded-lg border border-line focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20;
+}
+.list-search input {
+  @apply min-w-0 flex-1 text-[13px] max-md:text-base text-ink outline-none bg-transparent;
+}
+@media (max-width: 640px) {
+  .list-filters > .act {
+    @apply flex-1;
+  }
+  .list-search {
+    @apply basis-full;
+  }
+  .list-filters > .filter-select {
+    @apply basis-[42%];
+  }
+}
+
+.tool-nav {
+  @apply flex flex-wrap items-center justify-between gap-2;
+}
+.tool-nav a {
+  @apply text-xs text-muted hover:text-accent hover:underline;
 }

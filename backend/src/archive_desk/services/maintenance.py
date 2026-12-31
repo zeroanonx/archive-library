@@ -271,19 +271,6 @@ def dashboard(db, path):
     }
 
 
-def project_names(db):
-    if not db.execute(
-        "SELECT 1 FROM sqlite_master WHERE name='archive_options'"
-    ).fetchone():
-        return {}
-    return {
-        k[8:]: v
-        for k, v in db.execute(
-            "SELECT key,value FROM archive_options WHERE key LIKE 'project:%'"
-        )
-    }
-
-
 def record(db, action, uid, title, result):
     with db:
         db.execute(

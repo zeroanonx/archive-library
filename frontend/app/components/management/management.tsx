@@ -1,4 +1,13 @@
 "use client";
+import { useToast } from "@/components/ui/toast";
+
+import { ProjectLabel } from "@/components/ui/project-label";
+import {
+  useFilteredList,
+  sourceLabel,
+  ListSelection,
+} from "@/components/workspace/list-filters";
+import { TaskProgress } from "@/components/ui/task-progress";
 import { HostTask } from "@/components/host-task";
 import webPackage from "../../../package.json";
 import {
@@ -46,6 +55,23 @@ import type {
 
 export type Panel =
   "clients" | "tools" | "collect" | "trash" | "sync" | "settings" | "actions";
+/** @enum 只需短提示的操作，批量失败和需要后续处理的结果留在页面内 */
+const briefActions = new Set([
+  "label",
+  "open-directory",
+  "automatic",
+  "schedule",
+  "include",
+  "exclude",
+  "dismiss",
+  "reinstate",
+  "recover",
+  "trash",
+  "unarchive",
+  "remove-images",
+  "delete",
+  "purge",
+]);
 type Confirm = {
   operation: Operation;
   label: string;
@@ -68,6 +94,7 @@ export function Management(props: {
   clear?: () => void;
 }) {
   const { panel, rows = [], library, close, clear } = props;
+  const notify = useToast();
   const ref = useRef<HTMLDialogElement>(null);
   const body = useRef<HTMLDivElement>(null);
   /** @function 让确认和执行反馈始终出现在可见区域 */
@@ -79,7 +106,7 @@ export function Management(props: {
   const [ids, setIds] = useState<string[]>([]);
   const [confirm, setConfirm] = useState<Confirm>();
   const [phrase, setPhrase] = useState("");
-  const [filter, setFilter] = useState("");
+
   const [projects, setProjects] = useState<string[]>([]);
   const [included, setIncluded] = useState<string[]>([]);
   const overview = useQuery({
@@ -92,7 +119,11 @@ export function Management(props: {
     queryFn: ({ signal }) => read("sessions", { trash: "1" }, signal),
     enabled: panel === "trash",
   });
-  const [progress, setProgress] = useState("");
+  const [progress, setProgress] = useState<{
+    label: string;
+    done?: number;
+    total?: number;
+  }>({ label: "正在处理" });
   const [retry, setRetry] = useState<{
     action: "delete" | "purge";
     rows: Finding[];
@@ -108,9 +139,11 @@ export function Management(props: {
           void read("progress", {}, controller.signal)
             .then((result) => {
               if (result.request === request && !controller.signal.aborted)
-                setProgress(
-                  "已处理 " + result.done + " / " + result.total + " 条"
-                );
+                setProgress({
+                  label: "已处理会话",
+                  done: result.done,
+                  total: result.total,
+                });
             })
             .catch(() => {
               /* 以删除请求的最终返回为准 */
@@ -128,15 +161,11 @@ export function Management(props: {
         return manage(operation);
       const failed: NonNullable<Outcome["failed"]> = [];
       for (let i = 0; i < ids.length; i += 500) {
-        setProgress(
-          "正在收录第 " +
-            (i / 500 + 1) +
-            " / " +
-            Math.ceil(ids.length / 500) +
-            " 批，已处理 " +
-            i +
-            " 条"
-        );
+        setProgress({
+          label: "正在收录第 " + (i / 500 + 1) + " 批",
+          done: i,
+          total: ids.length,
+        });
         try {
           const result = await manage({
             ...operation,
@@ -169,15 +198,22 @@ export function Management(props: {
       };
     },
     onMutate: (operation) => {
-      setProgress(
-        operation.action === "update"
-          ? "正在检查正式版，发现新版后将自动下载并安装…"
-          : ""
-      );
-      showStart();
+      setProgress({
+        label:
+          operation.action === "update"
+            ? "正在检查正式版，发现新版后将自动下载并安装…"
+            : "正在处理",
+      });
+      if (!briefActions.has(operation.action)) showStart();
     },
+    onError: showStart,
     retry: false,
     onSuccess: async (result, operation) => {
+      if (briefActions.has(operation.action) && !result.failed?.length) {
+        // 会话操作成功后关闭原生模态层，让提示在主页面持续显示。
+        if (panel === "actions") ref.current?.close();
+        notify(result.message);
+      } else showStart();
       if (operation.action === "delete" || operation.action === "purge") {
         const failed = new Set(result.failed?.map((item) => item.id));
         const items = confirm?.items?.filter((item) => failed.has(item.id));
@@ -225,7 +261,6 @@ export function Management(props: {
             client.invalidateQueries({ queryKey: [key] })
           )
         );
-        showStart();
         return;
       }
       setConfirm(undefined);
@@ -235,6 +270,7 @@ export function Management(props: {
       setIds([]);
       clear?.();
       await client.invalidateQueries();
+      if (panel === "actions" && !result.failed?.length) close?.();
     },
   });
   // 每次重新选择都按完整版本预检，阻塞项不会被静默剔除或自动确认。
@@ -255,15 +291,42 @@ export function Management(props: {
   const blocked = check.data?.blocked ?? [];
   const pending = task.isPending;
   const info = overview.data;
+  const excluded = useFilteredList(info?.excluded || [], {
+    placeholder: "搜索已排除的项目或路径",
+    text: (path) => [
+      path,
+      library?.names?.[path],
+      library?.chineseNames?.[path],
+    ],
+    onFilter: () => setIncluded([]),
+  });
+  const backups = useFilteredList(info?.backups || [], {
+    placeholder: "搜索备份文件名或日期",
+    text: (name) => [name],
+  });
   const error = task.error || overview.error || bin.error;
   const trash = panel === "trash";
 
-  const visible = (bin.data || []).filter((r) =>
-    [r.title, r.alias, r.project, r.id]
-      .join(" ")
-      .toLowerCase()
-      .includes(filter.trim().toLowerCase())
-  );
+  const binList = useFilteredList(bin.data || [], {
+    placeholder: "搜索回收站中的标题、项目或 ID",
+    projects: library,
+    text: (r) => [
+      r.title,
+      r.alias,
+      r.project,
+      r.id,
+      library?.names?.[r.project || ""],
+      library?.chineseNames?.[r.project || ""],
+    ],
+    fields: { 客户端: sourceLabel, 项目: (r) => r.project || "未指定项目" },
+    onFilter: () => setIds([]),
+  });
+  const logs = useFilteredList(overview.data?.logs || [], {
+    placeholder: "搜索同步时间或异常原因",
+    text: (r) => [r.at, r.detail],
+    fields: { 同步状态: (r) => (r.pending ? "待处理" : "已完成") },
+  });
+  const visible = binList.matched;
   const selected = trash ? visible.filter((r) => ids.includes(r.id)) : rows;
   useEffect(() => {
     const dialog = ref.current;
@@ -351,7 +414,7 @@ export function Management(props: {
   );
   const content = (
     <div ref={body} className="manager-body space-y-5">
-      {overview.isLoading && <p role="status">正在读取管理信息…</p>}
+      {overview.isLoading && <TaskProgress label="正在读取管理信息" />}
       {panel !== "actions" && confirm && <h2>{confirm.label}</h2>}
       {panel === "collect" && !confirm && (
         <a
@@ -362,31 +425,29 @@ export function Management(props: {
         </a>
       )}
       {error && <p className="text-critical wrap-anywhere">{error.message}</p>}
-      {pending && (
-        <p role="status" className="text-accent">
-          {progress || "正在处理，请稍候…"}
-        </p>
-      )}
-      {task.data && (
-        <div role="status" className="rounded-lg p-3 bg-soft break-all">
-          {task.data.message}
-          {retry && (
-            <button
-              className="act ml-2"
-              onClick={() => prepare(retry.action, retry.rows)}
-            >
-              重新核对失败项
-            </button>
-          )}
-          <div className="max-h-[20dvh] overflow-auto">
-            {task.data.failed?.map((f) => (
-              <p className="text-critical" key={f.id}>
-                {f.id} · {f.reason}
-              </p>
-            ))}
+      {pending && <TaskProgress {...progress} />}
+      {task.data &&
+        (!briefActions.has(task.variables.action) ||
+          !!task.data.failed?.length) && (
+          <div role="status" className="rounded-lg p-3 bg-soft break-all">
+            {task.data.message}
+            {retry && (
+              <button
+                className="act ml-2"
+                onClick={() => prepare(retry.action, retry.rows)}
+              >
+                重新核对失败项
+              </button>
+            )}
+            <div className="max-h-[20dvh] overflow-auto">
+              {task.data.failed?.map((f) => (
+                <p className="text-critical" key={f.id}>
+                  {f.id} · {f.reason}
+                </p>
+              ))}
+            </div>
           </div>
-        </div>
-      )}
+        )}
       <fieldset
         disabled={pending}
         className={
@@ -400,6 +461,7 @@ export function Management(props: {
           <div hidden={!!confirm} className="space-y-4">
             {library.clients.some((key) => key !== "codex") ? (
               <Collect
+                library={library}
                 connected={library.clients}
                 prepare={prepare}
                 automatic={info.automatic}
@@ -416,6 +478,7 @@ export function Management(props: {
         {panel === "tools" && (
           <div hidden={!!confirm} className="space-y-5">
             <LibraryTools
+              library={library}
               locate={(id) => {
                 sessionStorage.setItem("archive-target", id);
                 location.assign("/");
@@ -427,16 +490,20 @@ export function Management(props: {
         )}
         {confirm ? (
           <>
-            <div className="flex gap-3 rounded-xl bg-amber-50 text-amber-950 p-4 leading-6">
-              <AlertTriangle size={18} />
+            <div className="flex gap-2 rounded-lg bg-critical/5 text-critical p-3 leading-5">
+              <AlertTriangle size={16} className="shrink-0 mt-0.5" />
               {confirm.hint}
             </div>
-            {confirm.items && <Targets rows={confirm.items} />}
+            {confirm.items && (
+              <Targets library={library} rows={confirm.items} />
+            )}
             {deletion && (
               <div role="status" className="space-y-2">
-                {check.isFetching
-                  ? "正在核对来源…"
-                  : check.error?.message || check.data?.message}
+                {check.isFetching ? (
+                  <TaskProgress label="正在核对来源" />
+                ) : (
+                  check.error?.message || check.data?.message
+                )}
                 <div className="max-h-40 overflow-auto">
                   {blocked.map((item) => (
                     <p className="text-critical wrap-anywhere" key={item.id}>
@@ -510,14 +577,17 @@ export function Management(props: {
             {panel === "actions" && !task.data && (
               <>
                 {rows.length === 1 ? (
-                  <div className="px-3">
+                  <div>
                     <h3 className="break-all">
                       {rows[0].alias || sessionTitle(rows[0].title)}
                     </h3>
                     <details className="text-xs text-muted mt-2">
                       <summary className="truncate">
-                        {rows[0].project?.split(/[\\/]/).pop() || "会话详情"} ·{" "}
-                        {rows[0].archived?.slice(0, 10)}
+                        <ProjectLabel
+                          path={rows[0].project}
+                          library={library}
+                        />{" "}
+                        · {rows[0].archived?.slice(0, 10)}
                       </summary>
                       <div className="mt-2 leading-5 break-all">
                         {rows[0].project}
@@ -529,7 +599,7 @@ export function Management(props: {
                     </details>
                   </div>
                 ) : (
-                  <Targets rows={rows} />
+                  <Targets library={library} rows={rows} />
                 )}
                 {rows.length === 1 && (
                   <Organize row={rows[0]} save={task.mutate} />
@@ -540,38 +610,21 @@ export function Management(props: {
             )}
             {trash && (
               <>
-                <input
-                  type="search"
-                  className="field w-full"
-                  placeholder="搜索回收站中的标题、项目或 ID"
-                  value={filter}
-                  onChange={(e) => {
-                    setFilter(e.target.value);
-                    setIds([]);
-                  }}
-                />
-                <div className="flex justify-between">
+                {binList.controls}
+                <div className="hub-row">
+                  <ListSelection
+                    page={binList.page}
+                    matched={visible}
+                    selected={ids}
+                    change={setIds}
+                  />
                   <span>
                     已选 {selected.length} / {visible.length}
                   </span>
-                  <button
-                    className="text-accent"
-                    onClick={() =>
-                      setIds(
-                        selected.length === visible.length
-                          ? []
-                          : visible.map((r) => r.id)
-                      )
-                    }
-                  >
-                    {selected.length > 0 && selected.length === visible.length
-                      ? "取消全选"
-                      : "全选当前结果"}
-                  </button>
                 </div>
                 {!!selected.length && actions}
                 <div className="divide-y divide-line max-h-[60dvh] overflow-auto">
-                  {visible.map((row) => (
+                  {binList.page.map((row) => (
                     <label
                       key={row.id}
                       className="flex items-center gap-3 py-3 cursor-pointer"
@@ -592,7 +645,8 @@ export function Management(props: {
                           {row.alias || sessionTitle(row.title)}
                         </span>
                         <small className="block truncate text-muted">
-                          {row.project} · {row.archived?.slice(0, 10)}
+                          <ProjectLabel path={row.project} library={library} />{" "}
+                          · {row.archived?.slice(0, 10)}
                         </small>
                       </span>
                     </label>
@@ -600,10 +654,17 @@ export function Management(props: {
                   {!visible.length && (
                     <p className="text-center text-muted py-10">
                       <Trash2 size={28} className="mx-auto mb-3" />
-                      {bin.isPending ? "读取中…" : "没有回收记录"}
+                      {bin.isPending ? (
+                        <TaskProgress label="正在读取回收站" />
+                      ) : binList.active ? (
+                        "没有匹配的回收记录"
+                      ) : (
+                        "没有回收记录"
+                      )}
                     </p>
                   )}
                 </div>
+                {binList.pager}
               </>
             )}
             {info && panel === "sync" && (
@@ -631,7 +692,9 @@ export function Management(props: {
                 {!info.logs.length && (
                   <p className="text-muted">暂无记录，首次同步后显示。</p>
                 )}
-                {info.logs.map((log, i) => (
+                {!!info.logs.length && logs.controls}
+                {logs.active && !logs.matched.length && <p>暂无匹配日志</p>}
+                {logs.page.map((log, i) => (
                   <details key={i} className="break-all text-xs">
                     <summary className="cursor-pointer leading-6 flex gap-2 items-center">
                       {log.at.slice(0, 19).replace("T", " ")} · 新增 {log.added}{" "}
@@ -649,6 +712,7 @@ export function Management(props: {
                       : "同步完成"}
                   </details>
                 ))}
+                {logs.pager}
               </>
             )}
             {info && panel === "settings" && (
@@ -735,6 +799,7 @@ export function Management(props: {
                   <div className="flex gap-2 items-start">
                     <ProjectPicker
                       names={library?.names}
+                      chineseNames={library?.chineseNames}
                       value={projects}
                       change={setProjects}
                       options={(library?.projects || []).filter(
@@ -755,21 +820,25 @@ export function Management(props: {
                       {projects.length > 1 ? " " + projects.length + " 项" : ""}
                     </button>
                   </div>
-                  {!!info.excluded.length && (
+                  {!!info.excluded.length && excluded.controls}
+                  {excluded.active && !excluded.matched.length && (
+                    <p>暂无匹配项目</p>
+                  )}
+                  {!!excluded.matched.length && (
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         className="act"
                         onClick={() =>
                           setIncluded(
-                            included.length === info.excluded.length
+                            included.length === excluded.matched.length
                               ? []
-                              : info.excluded
+                              : excluded.matched
                           )
                         }
                       >
-                        {included.length === info.excluded.length
+                        {included.length === excluded.matched.length
                           ? "取消全选"
-                          : "全选已排除项目"}
+                          : "全选筛选结果"}
                       </button>
                       {!!included.length && (
                         <button
@@ -786,7 +855,7 @@ export function Management(props: {
                       )}
                     </div>
                   )}
-                  {info.excluded.map((path) => (
+                  {excluded.page.map((path) => (
                     <div
                       className="flex items-center gap-2 justify-between"
                       key={path}
@@ -803,7 +872,8 @@ export function Management(props: {
                         }
                       />
                       <span className="break-all flex-1">
-                        {path || "未指定项目"}
+                        <ProjectLabel path={path} library={library} />
+                        <span className="block text-muted text-xs">{path}</span>
                       </span>
                       <button
                         className="act"
@@ -815,6 +885,7 @@ export function Management(props: {
                       </button>
                     </div>
                   ))}
+                  {excluded.pager}
                 </div>
                 <div className="setting-group">
                   <div className="flex items-center justify-between">
@@ -834,7 +905,11 @@ export function Management(props: {
                     备份以明文保存在知识库的 backups
                     目录，不含来源文件。请妥善保管。
                   </p>
-                  {info.backups.map((name) => (
+                  {!!info.backups.length && backups.controls}
+                  {backups.active && !backups.matched.length && (
+                    <p>暂无匹配备份</p>
+                  )}
+                  {backups.page.map((name) => (
                     <div
                       className="flex justify-between gap-2 items-center"
                       key={name}
@@ -858,6 +933,7 @@ export function Management(props: {
                       </button>
                     </div>
                   ))}
+                  {backups.pager}
                 </div>
               </>
             )}
@@ -888,9 +964,9 @@ export function Management(props: {
     >
       <div className="manager-title">
         <span>
-          <Archive size={20} />
+          <Archive size={16} />
         </span>
-        <h2 className="text-lg font-semibold">
+        <h2 className="text-base font-semibold">
           {confirm?.label || "会话操作"}
         </h2>
         <button
@@ -913,17 +989,20 @@ export function Management(props: {
  * @param props 本批次会话
  * @return 可滚动的目标清单
  */
-function Targets(props: { rows: Finding[] }) {
+function Targets(props: { rows: Finding[]; library?: Library }) {
   return (
     <div>
       <h3>已选 {props.rows.length} 条会话</h3>
-      <div className="selection-list max-h-[32dvh] overflow-auto divide-y divide-line">
+      <div className="selection-list max-h-[min(26dvh,220px)] overflow-auto divide-y divide-line">
         {props.rows.map((r) => (
-          <div key={r.id} className="py-3 break-all">
+          <div key={r.id} className="py-2 break-all">
             <div>{r.alias || sessionTitle(r.title)}</div>
-            <div className="mt-2 space-y-1 text-xs leading-5 text-muted">
+            <div className="mt-1 text-xs leading-5 text-muted">
               <div className="flex flex-wrap gap-x-4">
-                <span className="min-w-0 flex-1 basis-40">{r.project}</span>
+                <span className="min-w-0 flex-1 basis-40">
+                  <ProjectLabel path={r.project} library={props.library} />
+                  <span className="block">{r.project}</span>
+                </span>
                 <time className="tabular-nums">
                   {r.archived?.slice(0, 19).replace("T", " ")}
                 </time>

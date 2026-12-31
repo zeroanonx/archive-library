@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from archive_desk.integrations import sources
-from archive_desk.services import insights, pictures, scan_cache
+from archive_desk.services import catalog, insights, pictures, project_names, scan_cache
 
 
 def labels(db):
@@ -22,6 +22,15 @@ def labels(db):
 
 def sessions(db, params):
     prefix = "bin_" if params.get("trash") == "1" else ""
+    names = project_names.read(db)
+    project = params.get("project")
+    paths = catalog.project_scope(db, project)
+    filters = {"q": params.get("q", ""), "project": project}
+    condition = "(:project IS NULL OR coalesce(t.project,'')=:project)"
+    if paths:
+        keys = {f"path{i}": path for i, path in enumerate(paths)}
+        filters.update(keys)
+        condition = "t.project IN (" + ",".join(":" + k for k in keys) + ")"
     # Return one bounded context excerpt per hit. instr treats % and _ literally.
     rows = db.execute(
         f"""
@@ -35,13 +44,17 @@ def sessions(db, params):
                     substr(t.title,max(1,instr(lower(t.title),lower(:q))-32),length(:q)+84) END)
                 END snippet
         FROM {prefix}tasks t {labels(db)}
-        WHERE (:project IS NULL OR coalesce(t.project,'')=:project)
+        WHERE {condition}
         AND (:q='' OR instr(lower(l.alias),lower(:q)) OR snippet IS NOT NULL)
         ORDER BY pinned DESC,t.archived DESC,t.id
     """,
-        {"q": params.get("q", ""), "project": params.get("project")},
+        filters,
     )
-    return [dict(row) for row in rows]
+    result = [dict(row) for row in rows]
+    for item in result:
+        if item["project"] in names:
+            item["chineseName"] = names[item["project"]]
+    return result
 
 
 def review(db, rows, params):

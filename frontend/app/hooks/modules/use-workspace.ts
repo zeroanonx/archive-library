@@ -1,4 +1,6 @@
 "use client";
+import { useToast } from "@/components/ui/toast";
+
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { manage, read } from "@/api";
 
@@ -17,10 +19,19 @@ export function useDashboard() {
  */
 export function useAction() {
   const client = useQueryClient();
+  const notify = useToast();
   return useMutation({
     mutationFn: manage,
     retry: false,
-    onSuccess: () => client.invalidateQueries(),
+    onSuccess: (result, operation) => {
+      // 导出路径、备份位置和同步统计保留在原页面供查阅。
+      if (
+        !result.path &&
+        !["sync", "backup", "package"].includes(operation.action)
+      )
+        notify(result.message);
+      return client.invalidateQueries();
+    },
   });
 }
 /** *********************************** E 本机管理 **************************************** */

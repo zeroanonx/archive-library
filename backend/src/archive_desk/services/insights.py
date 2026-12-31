@@ -5,6 +5,8 @@ import re
 from collections import Counter
 from datetime import datetime, timedelta
 
+from archive_desk.services import catalog, project_names
+
 SECRETS = {
     "私钥": re.compile(
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)"
@@ -202,7 +204,39 @@ def save(db, args):
             != 1
         ):
             raise ValueError("请先更新索引并重新核对会话版本")
+        catalog.schema(db)
+        indexed = db.execute(
+            "SELECT 1 FROM search_fields WHERE id=? AND signature=? AND field='分类'",
+            (args["id"], args["signature"]),
+        ).fetchone()
+        record = db.execute(
+            "SELECT id,signature,note,ai FROM insights WHERE id=?", (args["id"],)
+        ).fetchone()
+        catalog.index_one(db, *record, bodies=not indexed)
     return {"message": "已保存 AI 提炼结果"}
+
+
+def category_ids(db, category):
+    """Mirror the knowledge center and never reuse annotations after a source change."""
+    if not category:
+        return None
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='insights'").fetchone():
+        return set()
+    if catalog.exists(db, "search_fields"):
+        return {
+            uid
+            for (uid,) in db.execute(
+                "SELECT id FROM search_fields JOIN tasks USING(id,signature) WHERE field='分类' AND value=?",
+                (category,),
+            )
+        }
+    return {
+        uid
+        for uid, ai in db.execute(
+            "SELECT t.id,i.ai FROM tasks t JOIN insights i USING(id,signature)"
+        )
+        if (json.loads(ai)["category"] if ai else "待 AI 分类") == category
+    }
 
 
 def report(db, args):
@@ -217,6 +251,13 @@ def report(db, args):
     rows = []
     skip = args.get("skip", 0)
     total = 0
+    names = project_names.read(db)
+    paths = catalog.project_scope(db, args.get("project"))
+    overrides = (
+        {r[0]: r[1:] for r in db.execute("SELECT id,category,tags FROM taxonomy")}
+        if catalog.exists(db, "taxonomy")
+        else {}
+    )
     stats = {k: Counter() for k in ["客户端", "项目", "归档日", "分类"]}
     for r in db.execute(
         """SELECT t.id,t.signature,t.title,t.archived,t.project,i.note,i.ai
@@ -229,13 +270,16 @@ def report(db, args):
             args.get("source")
             and source != args["source"]
             or args.get("project")
-            and args["project"] != r["project"]
+            and (
+                r["project"] not in paths if paths else args["project"] != r["project"]
+            )
         ):
             continue
         note = json.loads(r["ai"] or r["note"])
         if not r["ai"]:
             # Hide old heuristic labels even before an existing library is reindexed.
             note.update(category="待 AI 分类", tags=[], facts=[])
+        catalog.effective(note, overrides.get(r["id"]))
         note.pop("chars", None)
         flags = note.get("review", {}).get("flags", [])
         if args.get("flag") and args["flag"] not in flags:
@@ -247,7 +291,11 @@ def report(db, args):
         if (
             args.get("q", "").casefold()
             not in (
-                str(r["title"]) + str(r["project"]) + str(note) + str(flags)
+                str(r["title"])
+                + str(r["project"])
+                + names.get(r["project"], "")
+                + str(note)
+                + str(flags)
             ).casefold()
         ):
             continue
@@ -272,6 +320,11 @@ def report(db, args):
                 signature=r["signature"],
                 title=redact(r["title"] or ""),
                 project=r["project"],
+                **(
+                    {"chineseName": names[r["project"]]}
+                    if r["project"] in names
+                    else {}
+                ),
                 archived=r["archived"],
                 source=source,
                 ai=bool(r["ai"]),

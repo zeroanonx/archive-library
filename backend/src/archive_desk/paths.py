@@ -15,6 +15,11 @@ else:
 
 # Both the HTTP allowlist and offline package verification use these exact paths.
 WORKSPACE_ROUTES = (
+    "/workspace/explore",
+    "/workspace/notebook",
+    "/workspace/organize",
+    "/workspace/jobs",
+    "/workspace/metrics",
     "/workspace/knowledge",
     "/workspace/projects",
     "/workspace/cleanup",

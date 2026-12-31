@@ -144,11 +144,17 @@ class Handler(BaseHTTPRequestHandler):
             }
             with closing(sources.readonly(server.database)) as db:
                 db.row_factory = sqlite3.Row
+                if url.path == "/jobs":
+                    return self.send(
+                        200,
+                        json.dumps(host_tasks.jobs(db, server.database)).encode(),
+                        "application/json",
+                    )
                 if url.path == "/handoff":
                     return self.send(
                         200,
                         json.dumps(
-                            host_tasks.public_task(server.database, params["kind"])
+                            host_tasks.public_task(db, server.database, params["kind"])
                         ).encode(),
                         "application/json",
                     )

@@ -16,7 +16,7 @@ from archive_desk.db.schema import schema
 from archive_desk.infrastructure import desktop
 from archive_desk.infrastructure.worker import build_worker
 from archive_desk.integrations import sources
-from archive_desk.services import insights, retrieval
+from archive_desk.services import catalog, insights, project_names, retrieval
 
 os.umask(0o077)
 HOME = Path.home()
@@ -488,11 +488,19 @@ def search(db, args):
     args.project = retrieval.aliases(db).get(
         retrieval.normalize(args.project), args.project
     )
+    names = project_names.read(db)
+    paths = catalog.project_scope(db, args.project)
+    category = getattr(args, "category", "")
+    ids = insights.category_ids(db, category)
     words = [w.casefold() for w in args.words]
     hits = []
     for task in db.execute("SELECT * FROM tasks ORDER BY started DESC"):
         info = dict(task)
         uid = info["id"]
+        if ids is not None:
+            if uid not in ids:
+                continue
+            info["category"] = category
         info["source"] = uid.split(":", 1)[0] if ":" in uid else "codex"
         info["location"] = (
             "ordinal"
@@ -502,14 +510,18 @@ def search(db, args):
         )
         if args.source and info["source"] != args.source:
             continue
-        if (
-            not uid.startswith(args.id)
-            or args.project.casefold() not in info["project"].casefold()
+        if not uid.startswith(args.id) or (
+            info["project"] not in paths
+            if paths
+            else args.project.casefold() not in info["project"].casefold()
         ):
             continue
         info.pop("signature")
+        if info["project"] in names:
+            info["chineseName"] = names[info["project"]]
         meta = " ".join(
-            str(info[k] or "") for k in ("title", "project", "branch")
+            str(info.get(k) or "")
+            for k in ("title", "project", "branch", "chineseName")
         ).casefold()
         missing = {w for w in words if w not in meta}
         results = []

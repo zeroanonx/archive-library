@@ -1,4 +1,11 @@
 "use client";
+import { ProjectLabel } from "@/components/ui/project-label";
+import {
+  useFilteredList,
+  sourceLabel,
+  ListSelection,
+} from "@/components/workspace/list-filters";
+import { TaskProgress } from "@/components/ui/task-progress";
 import { AnalysisPanel } from "@/components/workspace/analysis-panel";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -15,7 +22,6 @@ import { Source } from "@/components/workspace/controls";
  * @return 只展示清理线索，查看原文和删除均须用户主动操作
  */
 export default function Cleanup() {
-  const [filter, setFilter] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [targets, setTargets] = useState<Session[]>([]);
   const library = useQuery({
@@ -28,10 +34,24 @@ export default function Cleanup() {
   });
   const dashboard = useDashboard().data;
   const rows = data?.rows || [];
-  const flags = [...new Set(rows.flatMap((row) => row.flags))];
-  const visible = filter
-    ? rows.filter((row) => row.flags.includes(filter))
-    : rows;
+  const list = useFilteredList(rows, {
+    placeholder: "搜索会话、项目或复核理由",
+    text: (r) => [
+      r.title,
+      r.id,
+      r.review?.reason,
+      r.project,
+      projectName(r.project, library.data?.names),
+      library.data?.chineseNames?.[r.project || ""],
+    ],
+    fields: {
+      线索: (r) => r.flags,
+      客户端: sourceLabel,
+      复核建议: (r) => r.review?.decision || "未复核",
+    },
+    onFilter: () => setSelected([]),
+  });
+  const visible = list.matched;
   const ids = new Set(selected);
   const chosen = visible.filter((row) => ids.has(row.id));
   return (
@@ -44,35 +64,16 @@ export default function Cleanup() {
         <p>还有未整理的会话，请先到知识中心更新索引。</p>
       )}
       {error && <p role="alert">{error.message}</p>}
-      <div className="hub-row">
-        {["", ...flags].map((flag) => (
-          <button
-            key={flag}
-            className={"act " + (flag === filter ? "primary" : "")}
-            onClick={() => {
-              setFilter(flag);
-              setSelected([]);
-            }}
-          >
-            {flag || "全部线索"}
-          </button>
-        ))}
-      </div>
+      {list.controls}
       {visible.length > 0 ? (
         <>
           <div className="hub-row sticky top-0 py-3 bg-surface border-b border-line">
-            <button
-              className="act"
-              onClick={() =>
-                setSelected(
-                  chosen.length === visible.length
-                    ? []
-                    : visible.map((r) => r.id)
-                )
-              }
-            >
-              {chosen.length === visible.length ? "取消全选" : "全选"}
-            </button>
+            <ListSelection
+              page={list.page}
+              matched={visible}
+              selected={selected}
+              change={setSelected}
+            />
             <span className="text-muted flex-1">
               已选 {chosen.length} / {visible.length}
             </span>
@@ -85,7 +86,7 @@ export default function Cleanup() {
             </button>
           </div>
           <div className="hub-list">
-            {visible.map((row) => (
+            {list.page.map((row) => (
               <div className="hub-row" key={row.id}>
                 <Tick
                   name={sessionTitle(row.title)}
@@ -109,7 +110,7 @@ export default function Cleanup() {
                     </p>
                   )}
                   <p className="text-xs text-muted">
-                    {projectName(row.project, library.data?.names)} ·{" "}
+                    <ProjectLabel path={row.project} library={library.data} /> ·{" "}
                     {clientOf(row.id)} · {row.archived?.slice(0, 10)}
                   </p>
                   <div className="hub-row">
@@ -124,12 +125,17 @@ export default function Cleanup() {
               </div>
             ))}
           </div>
+          {list.pager}
         </>
       ) : (
         <p>
-          {isFetching
-            ? "正在读取…"
-            : "暂无 AI 建议复核或清理的会话。保留理由可在知识中心查看。"}
+          {isFetching ? (
+            <TaskProgress label="正在读取清理建议" />
+          ) : list.active ? (
+            "没有符合筛选条件的会话。"
+          ) : (
+            "暂无 AI 建议复核或清理的会话。保留理由可在知识中心查看。"
+          )}
         </p>
       )}
       {targets.length > 0 && (

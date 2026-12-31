@@ -4,6 +4,9 @@ import { usePathname } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import {
   Archive,
+  Search,
+  Notebook,
+  ListTodo,
   BookOpen,
   Activity,
   HardDrive,
@@ -21,7 +24,6 @@ import {
   Menu,
   X,
 } from "lucide-react";
-import { motion, useReducedMotion } from "motion/react";
 import { read } from "@/api";
 import "@/assets/styles/workspace.css";
 
@@ -31,6 +33,8 @@ const groups = [
     title: "知识库",
     pages: [
       ["knowledge", "知识中心", BookOpen],
+      ["explore", "全局检索", Search],
+      ["notebook", "知识专题", Notebook],
       ["projects", "项目目录", FolderPen],
       ["cleanup", "智能清理", ListChecks],
       ["diagnostics", "健康检查", Activity],
@@ -63,13 +67,19 @@ const groups = [
 export default function Workspace(props: { children: React.ReactNode }) {
   const path = usePathname();
   const [expanded, setExpanded] = useState(false);
-  const reduce = useReducedMotion();
   const overview = useQuery({
     queryKey: ["dashboard"],
     queryFn: ({ signal }) => read("dashboard", {}, signal),
   });
   const data = overview.data;
-  const slug = path.split("/").pop();
+  const route = path.split("/").pop();
+  const slug =
+    route === "organize"
+      ? "notebook"
+      : route === "metrics"
+        ? "diagnostics"
+        : route;
+  const isJobs = slug === "jobs";
   const group = groups.find((g) => g.pages.some(([key]) => key === slug));
   const current = group?.pages.find(([key]) => key === slug);
   return (
@@ -130,17 +140,28 @@ export default function Workspace(props: { children: React.ReactNode }) {
         </nav>
       </aside>
       <main className="hub-content">
-        <motion.div
-          key={path}
-          initial={false}
-          animate={reduce ? {} : { opacity: [0.6, 1], y: [5, 0] }}
-          transition={{ duration: 0.2 }}
-        >
+        <div key={path}>
           <header className="hub-heading">
             <div className="hub-kicker">
-              工作区 <span>/</span> {group?.title}
+              工作区 <span>/</span> {isJobs ? "任务" : group?.title}
+              <a
+                className={
+                  isJobs ? "act primary ml-auto" : "act ml-auto text-ink"
+                }
+                href="/workspace/jobs"
+                aria-current={isJobs ? "page" : undefined}
+              >
+                <ListTodo size={16} aria-hidden="true" />
+                AI 任务中心
+              </a>
             </div>
-            <h1>{current?.[1]}</h1>
+            <h1>
+              {isJobs
+                ? "AI 任务中心"
+                : route === "metrics"
+                  ? "索引与评估"
+                  : current?.[1]}
+            </h1>
             {data && (
               <div className="hub-metrics">
                 {data.sessions.toLocaleString()} 条会话 ·{" "}
@@ -155,7 +176,7 @@ export default function Workspace(props: { children: React.ReactNode }) {
           ) : (
             props.children
           )}
-        </motion.div>
+        </div>
       </main>
     </div>
   );

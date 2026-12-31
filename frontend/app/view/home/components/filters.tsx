@@ -1,3 +1,4 @@
+import { Options } from "@/components/workspace/options";
 import { isBackdrop } from "@/components/ui/controls";
 import { useRef, useState } from "react";
 import { SlidersHorizontal, Star, X } from "lucide-react";
@@ -30,7 +31,7 @@ export function FiltersBar(props: {
   const { value, branches, change } = props;
   const dialog = useRef<HTMLDialogElement>(null);
   const [draft, setDraft] = useState(value);
-  const [term, setTerm] = useState("");
+
   const invalid =
     [draft.start, draft.end].some(
       (v) =>
@@ -58,7 +59,7 @@ export function FiltersBar(props: {
         aria-pressed={!!active}
         onClick={() => {
           setDraft(value);
-          setTerm("");
+
           dialog.current?.showModal();
         }}
       >
@@ -88,24 +89,28 @@ export function FiltersBar(props: {
           </button>
         </div>
         <div className="manager-body overflow-auto space-y-4">
-          <h3>归档日期</h3>
-          <div className="flex gap-2 flex-wrap">
-            {[1, 7, 30, 90].map((days) => (
-              <button
-                key={days}
-                className="act"
-                onClick={() => {
-                  const day = new Date();
-                  const local = new Intl.DateTimeFormat("sv-SE");
-                  const end = local.format(day);
-                  day.setDate(day.getDate() - days + 1);
-                  setDraft({ ...draft, start: local.format(day), end });
-                }}
-              >
-                {days === 1 ? "今天" : "近 " + days + " 天"}
-              </button>
-            ))}
-          </div>
+          <Options
+            title="归档日期"
+            container={dialog}
+            options={["今天", "近 7 天", "近 30 天", "近 90 天"]}
+            value={
+              draft.start || draft.end
+                ? [(draft.start || "不限") + " 至 " + (draft.end || "不限")]
+                : []
+            }
+            change={(v) => {
+              const day = new Date();
+              const local = new Intl.DateTimeFormat("sv-SE");
+              const end = local.format(day);
+              const days = Number(v[0]?.split(" ")[1] || 1);
+              day.setDate(day.getDate() - days + 1);
+              setDraft({
+                ...draft,
+                start: v.length ? local.format(day) : "",
+                end: v.length ? end : "",
+              });
+            }}
+          />
           <div className="grid grid-cols-2 gap-3">
             {(["start", "end"] as const).map((key) => (
               <label key={key}>
@@ -127,38 +132,14 @@ export function FiltersBar(props: {
               请填写有效日期，结束日期不能早于开始日期。
             </p>
           )}
-          <h3 className="break-all">分支 · {draft.branch || "全部"}</h3>
-          <input
-            type="search"
-            className="field w-full"
-            placeholder="搜索分支"
-            aria-label="搜索分支"
-            value={term}
-            onChange={(e) => setTerm(e.target.value)}
+          <Options
+            title="分支"
+            container={dialog}
+            value={draft.branch ? [draft.branch] : []}
+            options={branches}
+            change={(v) => setDraft({ ...draft, branch: v[0] || "" })}
           />
-          <div className="max-h-[24dvh] overflow-auto">
-            {[
-              "",
-              ...branches.filter((b) =>
-                b.toLowerCase().includes(term.trim().toLowerCase())
-              ),
-            ].map((branch) => (
-              <button
-                className={
-                  "block w-full rounded-lg text-left break-all p-2 " +
-                  (branch === draft.branch
-                    ? "bg-wash text-accent"
-                    : "hover:bg-soft")
-                }
-                key={branch}
-                aria-pressed={branch === draft.branch}
-                onClick={() => setDraft({ ...draft, branch })}
-              >
-                {branch || "全部分支"}
-              </button>
-            ))}
-          </div>
-          <div className="flex justify-end gap-2">
+          <div className="flex justify-end gap-2 border-t border-line pt-3">
             <button
               className="act"
               onClick={() => {
@@ -166,7 +147,7 @@ export function FiltersBar(props: {
                 dialog.current?.close();
               }}
             >
-              重置日期与分支
+              重置
             </button>
             <button
               className="act primary"

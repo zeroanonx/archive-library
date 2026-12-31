@@ -1,3 +1,10 @@
+import { ProjectLabel } from "@/components/ui/project-label";
+import {
+  useFilteredList,
+  sourceLabel,
+  ListSelection,
+} from "@/components/workspace/list-filters";
+import { TaskProgress } from "@/components/ui/task-progress";
 import { HostTask } from "@/components/host-task";
 import { ClientIcon } from "@/components/client-icon";
 import { useState, useRef } from "react";
@@ -9,13 +16,13 @@ import {
   Pin,
   Download,
   ScanSearch,
-  Images,
   Check,
 } from "lucide-react";
 import { clientNames, clientStates, readOnlyClients } from "@/constants";
 import { clientOf, sessionTitle } from "@/utils";
 import { read, download } from "@/api";
-import type { Operation, Session, Finding } from "@/type";
+import { Options } from "@/components/workspace/options";
+import type { Operation, Session, Finding, Library } from "@/type";
 import { ClientPicker, Tick } from "@/components/ui/controls";
 
 /** *********************************** S 会话整理 **************************************** */
@@ -44,7 +51,7 @@ export function Organize(props: {
       </button>
       {section === "rename" && (
         <form
-          className="flex gap-3 max-[480px]:flex-col px-3 py-2"
+          className="flex gap-2 order-last col-span-full"
           onSubmit={(e) => {
             e.preventDefault();
             save({ ...base, field: "alias", value: alias });
@@ -86,7 +93,7 @@ export function Organize(props: {
         导出会话
         <ChevronDown className="ml-auto" />
       </button>
-      <div hidden={section !== "export"} className="px-3 py-2">
+      <div hidden={section !== "export"} className="order-last col-span-full">
         <Exports row={row} />
       </div>
     </section>
@@ -107,7 +114,7 @@ function Exports(props: { row?: Session }) {
     retry: false,
   });
   return (
-    <div className="space-y-2">
+    <div className="export-options">
       <button
         type="button"
         role="checkbox"
@@ -132,13 +139,14 @@ function Exports(props: { row?: Session }) {
         <span className="tick" aria-checked={mask}>
           {mask && <Check size={13} />}
         </span>
-        脱敏导出（屏蔽常见凭据，不含图片）
+        脱敏导出
       </button>
-      {images && !mask && (
-        <p className="text-xs text-muted">
-          有可用图片时打包为 ZIP，跳过失效和外部图片。
-        </p>
-      )}
+      <p className="text-xs text-muted">
+        {mask
+          ? "将屏蔽常见凭据，不含图片。"
+          : "脱敏导出会屏蔽常见凭据并排除图片。"}
+        {images && !mask && " 图片仅包含可用的本地原件。"}
+      </p>
       <div className={props.row ? "format-options" : "flex"}>
         {(props.row ? ["md", "pdf", "json"] : ["zip"]).map((fmt) => (
           <button
@@ -161,7 +169,7 @@ function Exports(props: { row?: Session }) {
           </button>
         ))}
       </div>
-      {job.isPending && <p role="status">正在生成文件…</p>}
+      {job.isPending && <TaskProgress label="正在生成文件" />}
       {job.error && <p role="alert">{job.error.message}</p>}
     </div>
   );
@@ -175,6 +183,7 @@ function Exports(props: { row?: Session }) {
  * @return 客户端开关、候选筛选和逐条勾选
  */
 export function Collect(props: {
+  library: Library;
   connected: string[];
   prepare: (action: "dismiss" | "purge", rows: Finding[]) => void;
   automatic: string[];
@@ -189,24 +198,33 @@ export function Collect(props: {
   );
   const [source, setSource] = useState(clients[0][0]);
   const [removed, setRemoved] = useState(false);
-  const [term, setTerm] = useState("");
+
   const [ids, setIds] = useState<string[]>([]);
   const items = (data?.rows || []).filter((row) => row.dismissed === removed);
-  const visible = items.filter(
-    (row) =>
-      clientOf(row.id) === source &&
-      [row.title, row.project, row.id]
-        .join(" ")
-        .toLowerCase()
-        .includes(term.trim().toLowerCase())
+  const list = useFilteredList(
+    items.filter((r) => clientOf(r.id) === source),
+    {
+      placeholder: "搜索项目、标题或 ID",
+      projects: props.library,
+      text: (r) => [
+        r.title,
+        r.project,
+        r.id,
+        props.library.names?.[r.project || ""],
+        props.library.chineseNames?.[r.project || ""],
+      ],
+      fields: { 项目: (r) => r.project || "未指定项目" },
+      onFilter: () => setIds([]),
+    }
   );
+  const visible = list.matched;
   // 刷新候选列表后只提交仍然可见的 ID，避免带入失效或隐藏的选择。
   const checked = new Set(ids);
   const targets = visible
     .filter((row) => checked.has(row.id))
     .map((row) => ({ ...row, alias: null, archived: null }));
   const selected = targets.map((row) => row.id);
-  const all = visible.length > 0 && selected.length === visible.length;
+
   const enabled = props.automatic.includes(source);
   const counts = new Map<string, number>();
   for (const row of items) {
@@ -224,8 +242,19 @@ export function Collect(props: {
             counts={counts}
             change={(key) => {
               setSource(key);
-              setTerm("");
-              setIds([]);
+              list.reset();
+            }}
+          />
+        </div>
+        <div className="grow basis-36">
+          <Options
+            compact
+            title="收录范围"
+            options={["待收录", "已移除"]}
+            value={[removed ? "已移除" : "待收录"]}
+            change={(v) => {
+              setRemoved(v[0] === "已移除");
+              list.reset();
             }}
           />
         </div>
@@ -248,48 +277,20 @@ export function Collect(props: {
           </div>
         )}
       </div>
-      <div className="flex gap-6 border-b border-line">
-        {[false, true].map((v) => (
-          <button
-            className="border-b-2 border-transparent pb-2.5 text-muted aria-pressed:border-accent aria-pressed:text-accent aria-pressed:font-semibold"
-            key={String(v)}
-            aria-pressed={removed === v}
-            onClick={() => {
-              setRemoved(v);
-              setTerm("");
-              setIds([]);
-            }}
-          >
-            {v ? "已移除" : "待收录"}
-          </button>
-        ))}
-      </div>
-      <div>
-        <input
-          className="field w-full"
-          aria-label="查找候选会话"
-          placeholder="搜索项目、标题或 ID"
-          value={term}
-          onChange={(e) => {
-            setTerm(e.target.value);
-            setIds([]);
-          }}
-        />
-      </div>
+      {list.controls}
       {error ? (
         <p role="alert">{error.message}</p>
       ) : isPending ? (
-        <p>正在扫描本机来源…</p>
+        <TaskProgress label="正在扫描本机来源" />
       ) : (
         <>
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <button
-              className="text-accent text-[13px] font-medium hover:underline py-1"
-              disabled={!visible.length}
-              onClick={() => setIds(all ? [] : visible.map((row) => row.id))}
-            >
-              {all ? "取消全选" : term.trim() ? "全选搜索结果" : "全选"}
-            </button>
+            <ListSelection
+              page={list.page}
+              matched={visible}
+              selected={selected}
+              change={setIds}
+            />
             <span
               className="text-xs text-muted tabular-nums"
               aria-live="polite"
@@ -300,7 +301,7 @@ export function Collect(props: {
           </div>
           {!!data?.errors && <p>有 {data.errors} 个来源无法读取</p>}
           <div className="max-h-[55dvh] overflow-auto divide-y divide-line">
-            {visible.map((row) => (
+            {list.page.map((row) => (
               <div key={row.id} className="flex gap-3 items-center py-3">
                 <Tick
                   name={"收录 " + row.id}
@@ -316,13 +317,15 @@ export function Collect(props: {
                     {row.title || row.project || row.id}
                   </div>
                   <div className="text-xs text-muted break-all">
-                    {row.project} · {row.id}
+                    <ProjectLabel path={row.project} library={props.library} />{" "}
+                    · {row.id}
                   </div>
                 </div>
               </div>
             ))}
             {!visible.length && <p>没有匹配的会话</p>}
           </div>
+          {list.pager}
           <p className="text-muted">
             {removed
               ? "移除的候选不会同步，恢复后可重新收录。"
@@ -377,6 +380,7 @@ export function Collect(props: {
 }
 
 type CheckActions = {
+  library?: Library;
   locate: (id: string) => void;
   prepare: (action: "trash" | "delete", items: Finding[]) => void;
 };
@@ -408,17 +412,21 @@ function CheckRow(
           <span className="block text-xs text-muted mt-1">
             {clientNames.get(clientOf(row.id)) || clientOf(row.id)} ·{" "}
             {row.archived?.slice(0, 19).replace("T", " ") || "时间未知"} ·{" "}
-            {row.project || "未指定项目"}
+            <ProjectLabel path={row.project} library={props.library} />
+            <span className="block">{row.project}</span>
           </span>
           <span className="block text-xs text-muted">{row.id}</span>
         </button>
       </div>
-      <div className="flex gap-3 flex-wrap">
-        <button className="act" onClick={() => prepare("trash", [row])}>
+      <div className="flex gap-3 justify-end">
+        <button
+          className="text-muted hover:underline"
+          onClick={() => prepare("trash", [row])}
+        >
           移入回收站
         </button>
         <button
-          className="act danger"
+          className="text-critical hover:underline"
           disabled={readOnlyClients.has(clientOf(row.id))}
           onClick={() => prepare("delete", [row])}
         >
@@ -437,6 +445,9 @@ function CheckRow(
 export function LibraryTools(
   props: CheckActions & { save: (op: Operation) => void }
 ) {
+  const [exporting, setExporting] = useState(false);
+  // 切换检查类型只清空旧结果，点击开始检查后才读取归档。
+  const [target, setTarget] = useState("duplicates");
   const [kind, setKind] = useState("");
   const fullScan = useRef(false);
   const [picked, setPicked] = useState<string[]>([]);
@@ -450,8 +461,27 @@ export function LibraryTools(
     },
   });
   // 图片检测没有会话删除入口，无法读取的来源仅作提示。
-  const findings = kind === "duplicates" ? data?.groups.flat() || [] : [];
-  const invalid = (data?.issues ?? []).flatMap(({ id, signature, token }) =>
+  const groups = useFilteredList(data?.groups || [], {
+    placeholder: "搜索重复组内的会话、项目或 ID",
+    text: (g) =>
+      g.flatMap((r) => [
+        r.id,
+        r.alias,
+        r.project,
+        r.title,
+        props.library?.chineseNames?.[r.project || ""],
+      ]),
+    fields: { 组内客户端: (g) => g.map(sourceLabel) },
+    onFilter: () => setPicked([]),
+  });
+  const issues = useFilteredList(data?.issues || [], {
+    placeholder: "搜索图片问题、标题或 ID",
+    text: (r) => [r.id, r.title, r.alias, r.reason],
+    fields: { 客户端: sourceLabel, 问题: (r) => r.reason },
+    onFilter: () => setPicked([]),
+  });
+  const findings = kind === "duplicates" ? groups.matched.flat() : [];
+  const invalid = issues.matched.flatMap(({ id, signature, token }) =>
     token ? [{ id, signature, token }] : []
   );
   const images = invalid.filter(({ token }) => picked.includes(token));
@@ -475,64 +505,105 @@ export function LibraryTools(
    */
   function scan(next: string, full = false) {
     fullScan.current = full;
+    groups.reset();
+    issues.reset();
     setPicked([]);
     if (next === kind) void refetch();
     else setKind(next);
   }
   return (
     <>
-      <a className="act" href="/workspace/storage">
-        增量导出与设备迁移
-      </a>
-      <h3>全库导出</h3>
-      <p className="text-muted">
-        ZIP 包含项目目录、会话 Markdown
-        和索引。导出全部已收录正文和补丁，不含回收站。文件为明文，请妥善保存。
-      </p>
-      <Exports />
-      <section className="setting-group">
-        <h3>归档检查</h3>
-        <HostTask kind="duplicates" />
-        <a className="act" href="/workspace/diagnostics">
-          健康与敏感信息检查
-        </a>
-        <p className="text-muted">
-          默认增量检查。重复检测只比较问答和补丁，不比较附件。图片检查仅访问本机。
-        </p>
-        <div className="flex gap-3 flex-wrap">
+      <div className="tool-nav">
+        <div className="hub-tabs" role="group" aria-label="归档工具">
           <button
-            className="act"
-            disabled={isFetching}
-            onClick={() => scan("duplicates")}
+            aria-pressed={!exporting}
+            data-active={!exporting || undefined}
+            onClick={() => setExporting(false)}
           >
-            <ScanSearch />
-            检测重复归档
+            归档检查
           </button>
           <button
-            className="act"
-            disabled={isFetching}
-            onClick={() => scan("images")}
+            aria-pressed={exporting}
+            data-active={exporting || undefined}
+            onClick={() => setExporting(true)}
           >
-            <Images />
-            检测失效图片
+            全库导出
           </button>
         </div>
-        {data && !isFetching && (
-          <div className="hub-row">
-            <span className="text-muted">
-              本次检查 {data.checked} 条 · 复用 {data.reused} 条
-            </span>
-            <button
-              type="button"
-              className="text-accent"
-              onClick={() => scan(kind, true)}
-            >
-              全量重查
-            </button>
-          </div>
+        {exporting ? (
+          <a href="/workspace/storage">增量导出与设备迁移 ↗</a>
+        ) : (
+          <a href="/workspace/diagnostics">健康与敏感信息检查 ↗</a>
         )}
-        {isFetching && <p role="status">正在检查…</p>}
+      </div>
+      <section hidden={!exporting} className="hub-card">
+        <h3>导出全部 Markdown</h3>
+        <p className="text-muted">
+          ZIP
+          包含项目目录、会话正文、补丁和索引，不含回收站。文件为明文，请妥善保存。
+        </p>
+        <Exports />
+      </section>
+      <section hidden={exporting} className="space-y-4">
+        <div className="hub-card">
+          <div className="hub-row">
+            <label className="flex items-center gap-2">
+              检查项
+              <select
+                className="field"
+                disabled={isFetching}
+                value={target}
+                onChange={(e) => {
+                  setTarget(e.target.value);
+                  setKind("");
+                  setPicked([]);
+                }}
+              >
+                <option value="duplicates">重复归档</option>
+                <option value="images">失效图片</option>
+              </select>
+            </label>
+            <button
+              className="act primary"
+              disabled={isFetching}
+              onClick={() => scan(target)}
+            >
+              <ScanSearch />
+              开始检查
+            </button>
+            {data && !isFetching && (
+              <button className="act" onClick={() => scan(kind, true)}>
+                全量重查
+              </button>
+            )}
+          </div>
+          <p className="text-muted">
+            默认增量检查。
+            {target === "duplicates"
+              ? "只比较问答和补丁，不比较附件。"
+              : "仅检查本机图片，跳过外部链接。"}
+          </p>
+        </div>
+        {data && !isFetching && (
+          <p className="text-muted">
+            本次检查 {data.checked} 条 · 复用 {data.reused} 条
+          </p>
+        )}
+        <HostTask kind="duplicates" />
+        {isFetching && <TaskProgress label="正在检查归档" />}
         {error && <p role="alert">{error.message}</p>}
+        {data &&
+          !isFetching &&
+          (kind === "duplicates" ? (
+            <>
+              {groups.controls}
+              <p className="text-xs text-muted">
+                按整组筛选，命中任意成员即展示整组。全选包含匹配组内的所有副本。
+              </p>
+            </>
+          ) : (
+            issues.controls
+          ))}
         {kind === "images" && data && !isFetching && (
           <>
             <p className="text-muted">
@@ -585,7 +656,7 @@ export function LibraryTools(
                   title="只勾选每组中较早归档的记录，时间相同时保留第一条"
                   onClick={() =>
                     setPicked(
-                      data.groups.flatMap((group) =>
+                      groups.matched.flatMap((group) =>
                         group.slice(1).map((row) => row.id)
                       )
                     )
@@ -602,7 +673,7 @@ export function LibraryTools(
               </span>
             </div>
             {kind === "duplicates" &&
-              data.groups.some((group) =>
+              groups.matched.some((group) =>
                 group.every((row) => selected.has(row.id))
               ) && (
                 <p role="alert" className="text-critical">
@@ -634,12 +705,13 @@ export function LibraryTools(
           <div className="max-h-[60dvh] overflow-auto space-y-2">
             {kind === "duplicates" ? (
               <>
-                <p>发现 {data.groups.length} 组相同文本</p>
-                {data.groups.map((group, i) => (
+                <p>发现 {groups.matched.length} 组相同文本</p>
+                {groups.page.map((group, i) => (
                   <div key={i} className="rounded-xl bg-soft p-3">
                     <div className="flex justify-between items-center mb-2">
                       <b>
-                        第 {i + 1} 组 · {group.length} 条
+                        第 {data.groups.indexOf(group) + 1} 组 · {group.length}{" "}
+                        条
                       </b>
                       <button
                         className="text-accent text-xs py-1"
@@ -665,10 +737,10 @@ export function LibraryTools(
             ) : (
               <>
                 <p>
-                  发现 {data.issues.length} 个问题，跳过 {data.skipped}{" "}
+                  发现 {issues.matched.length} 个问题，跳过 {data.skipped}{" "}
                   张外部图片
                 </p>
-                {data.issues.map(
+                {issues.page.map(
                   ({ id, alias, title, line, token, reason }, i) => (
                     <div
                       key={token ?? i}
@@ -706,9 +778,12 @@ export function LibraryTools(
             )}
           </div>
         )}
+        {data &&
+          !isFetching &&
+          (kind === "duplicates" ? groups.pager : issues.pager)}
       </section>
-      <section className="setting-group">
-        <h3>快捷键</h3>
+      <details className="border-t border-line pt-3 text-muted space-y-2">
+        <summary>快捷键</summary>
         <p className="text-muted">
           / 聚焦搜索　J / K 下一个或上一个会话　F 收藏　P 置顶　Esc
           清空搜索或关闭弹窗
@@ -716,7 +791,7 @@ export function LibraryTools(
         <p className="text-muted">
           拖动分栏边界调整宽度，双击恢复。聚焦边界后可用左右方向键调整。
         </p>
-      </section>
+      </details>
     </>
   );
 }
@@ -749,6 +824,14 @@ export function ClientSetup(props: { save: (op: Operation) => void }) {
   const keys = Array.from(
     new Set([...detected, ...(data?.connected || []), ...selected])
   );
+  const clients = useFilteredList(keys, {
+    placeholder: "搜索客户端",
+    text: (key) => [key, clientNames.get(key)],
+    fields: {
+      接入状态: (key) => (data?.connected.includes(key) ? "已接入" : "未接入"),
+    },
+  });
+  const allVisible = clients.matched.every((key) => selected.includes(key));
   return (
     <>
       <p className="text-muted">
@@ -758,16 +841,23 @@ export function ClientSetup(props: { save: (op: Operation) => void }) {
         这里只检查数据位置，收录时验证内容。
       </p>
       {!local && <HostTask kind="clients" />}
+      {isFetching && <TaskProgress compact label="正在检测客户端" />}
       <div className="flex flex-wrap gap-3 justify-between items-center">
         <b>
           {isFetching ? "检测中…" : "发现 " + detected.length + " 个数据来源"}
         </b>
         <button
           className="act ml-auto"
-          disabled={!keys.length || isFetching}
-          onClick={() => setDraft(selected.length === keys.length ? [] : keys)}
+          disabled={!clients.matched.length || isFetching}
+          onClick={() =>
+            setDraft(
+              allVisible
+                ? selected.filter((k) => !clients.matched.includes(k))
+                : [...new Set([...selected, ...clients.matched])]
+            )
+          }
         >
-          {keys.length && selected.length === keys.length ? "取消全选" : "全选"}
+          {clients.matched.length && allVisible ? "取消全选" : "全选筛选结果"}
         </button>
         {data?.method === "ai" && (
           <button className="act" onClick={() => setLocal(true)}>
@@ -783,8 +873,10 @@ export function ClientSetup(props: { save: (op: Operation) => void }) {
         </button>
       </div>
       {error && <p className="text-critical">{error.message}</p>}
+      {clients.controls}
+      {clients.active && !clients.matched.length && <p>暂无匹配客户端</p>}
       <div className="grid gap-2 sm:grid-cols-2">
-        {keys.map((key) => (
+        {clients.matched.map((key) => (
           <button
             className="act justify-start flex-wrap h-auto text-left"
             key={key}

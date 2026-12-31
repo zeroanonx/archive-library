@@ -1,4 +1,6 @@
-import { projectName } from "@/utils";
+import { ProjectLabel } from "@/components/ui/project-label";
+import { TaskProgress } from "@/components/ui/task-progress";
+
 import { Highlight } from "@/components/ui/highlight";
 import { ToggleGroup, Collapsible } from "radix-ui";
 import {
@@ -34,6 +36,7 @@ export function Reader(props: {
   session: Session;
   keyword: string;
   names?: Record<string, string>;
+  chineseNames?: Record<string, string>;
 }) {
   const { session, keyword } = props;
   const [mode, setMode] = useState("all");
@@ -78,9 +81,17 @@ export function Reader(props: {
   useEffect(() => {
     const pane = thread.current;
     if (!pane) return;
-    const target = pane.querySelector<HTMLElement>(".hit");
+    // 原文跳转只消费目标会话的行号，避免异步加载其他会话时误定位。
+    const link = sessionStorage.getItem("archive-line");
+    const line = link?.startsWith(session.id + ":")
+      ? Number(link.slice(session.id.length + 1))
+      : 0;
+    if (data && line) sessionStorage.removeItem("archive-line");
+    const target = line
+      ? pane.querySelector<HTMLElement>(`[data-line="${line}"]`)
+      : pane.querySelector<HTMLElement>(".hit");
     pane.scrollTop = target ? target.offsetTop - 16 : 0;
-  }, [current, mode]);
+  }, [current, mode, data, session.id]);
   return (
     <>
       <header className="border-b border-line px-5 lg:px-9 pt-5 lg:pt-5">
@@ -90,9 +101,7 @@ export function Reader(props: {
             <span>{clientName}</span>
             <span className="text-neutral-300">/</span>
             <Folder size={14} />
-            <span className="truncate">
-              {projectName(session.project, props.names)}
-            </span>
+            <ProjectLabel path={session.project} library={props} />
             <ChevronDown
               size={14}
               className="group-data-[state=open]:rotate-180"
@@ -183,7 +192,7 @@ export function Reader(props: {
           </p>
         )}
         {isPending ? (
-          "正在读取会话…"
+          <TaskProgress label="正在读取会话" />
         ) : error ? (
           <div role="alert">{error.message} · 点击刷新重试</div>
         ) : !messages.length ? (
@@ -196,6 +205,7 @@ export function Reader(props: {
             return (
               <div
                 key={message.line}
+                data-line={message.line}
                 className={
                   "message " +
                   (patch ? "patch" : user ? "user" : "assistant") +

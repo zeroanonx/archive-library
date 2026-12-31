@@ -2,6 +2,7 @@ export type Library = {
   clients: string[];
   chooseClients: boolean;
   name: string;
+  chineseNames?: Record<string, string>;
   names?: Record<string, string>;
   projects: { path: string; n: number }[];
 };
@@ -54,6 +55,11 @@ export type Overview = {
   schedule: { enabled: boolean; loaded: boolean; time: string };
 };
 export type Operation = {
+  card?: import("./responses").Card;
+  category?: string;
+  tags?: string[];
+  unlock?: boolean;
+  expires?: number;
   full?: boolean;
   kind?: string;
   images?: { id: string; signature: string; token: string }[];
@@ -77,6 +83,7 @@ export type Operation = {
   confirm?: string;
   trash?: boolean;
   name?: string;
+  chineseName?: string;
   enabled?: boolean;
   time?: string;
   project?: string;
