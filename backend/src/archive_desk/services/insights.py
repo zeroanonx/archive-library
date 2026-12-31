@@ -27,10 +27,42 @@ def redact(text):
     return text
 
 
+def has_cleanup(db):
+    return any(row[1] == "cleanup" for row in db.execute("PRAGMA table_info(insights)"))
+
+
+def cleanup_column(db):
+    """旧库首次写入前也支持只读查看清理结果。"""
+    if has_cleanup(db):
+        return "i.cleanup"
+    return "json_extract(i.ai,'$.review')"
+
+
+def split_reviews(db):
+    db.execute("""UPDATE insights SET cleanup=json_extract(ai,'$.review'),
+                 ai=json_remove(ai,'$.review') WHERE json_type(ai,'$.review')='object'""")
+
+
 def schema(db):
     db.execute(
-        "CREATE TABLE IF NOT EXISTS insights(id TEXT PRIMARY KEY,signature TEXT,question TEXT,flags TEXT,note TEXT,ai TEXT)"
+        "CREATE TABLE IF NOT EXISTS insights(id TEXT PRIMARY KEY,signature TEXT,question TEXT,flags TEXT,note TEXT,ai TEXT,cleanup TEXT)"
     )
+    if not has_cleanup(db):
+        # 旧版把清理建议嵌入知识摘要。字段和数据一起迁移，避免中断后漏算。
+        db.execute("SAVEPOINT split_reviews")
+        try:
+            db.execute("ALTER TABLE insights ADD COLUMN cleanup TEXT")
+            split_reviews(db)
+        except Exception:
+            db.execute("ROLLBACK TO split_reviews")
+            raise
+        finally:
+            db.execute("RELEASE split_reviews")
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS cleanup_choices(id TEXT PRIMARY KEY,signature TEXT,choice TEXT NOT NULL)"
+    )
+    db.execute("""CREATE TRIGGER IF NOT EXISTS remove_cleanup_choice AFTER DELETE ON insights
+        BEGIN DELETE FROM cleanup_choices WHERE id=old.id; END""")
     db.execute("CREATE INDEX IF NOT EXISTS same_question ON insights(question)")
     db.execute("CREATE TABLE IF NOT EXISTS action_log(at,action,id,title,result)")
     db.execute(
@@ -92,7 +124,7 @@ def refresh(db, locations):
             "SELECT line,role,body FROM entries WHERE id=? ORDER BY line", (uid,)
         ).fetchall()
         db.execute(
-            "REPLACE INTO insights VALUES(?,?,?,?,?,NULL)",
+            "REPLACE INTO insights(id,signature,question,flags,note) VALUES(?,?,?,?,?)",
             (uid, signature, *extract(rows, locations(rows, project or "")[0])),
         )
 
@@ -116,9 +148,7 @@ def characters(db):
     return total
 
 
-def save(db, args):
-    note = dict(args["note"]) if isinstance(args["note"], dict) else {}
-    review = note.pop("review", None)
+def knowledge_note(db, uid, note):
     required = {
         "summary",
         "category",
@@ -128,7 +158,18 @@ def save(db, args):
         "conclusion",
         "facts",
     }
-    if set(note) != required:
+    # 旧版提炼记录没有分组标题，保留其原有要点和证据。
+    if "factsTitle" in note:
+        title = note["factsTitle"]
+        if not isinstance(title, str) or not title.strip() or not note.get("facts"):
+            raise ValueError("要点标题须与非空要点一起提供")
+        note["factsTitle"] = redact(title.strip())
+    if "aiTitle" in note:
+        title = note["aiTitle"]
+        if not isinstance(title, str) or not title.strip() or len(title) > 120:
+            raise ValueError("会话标题须为 1 至 120 字")
+        note["aiTitle"] = redact(title.strip())
+    if set(note) - {"factsTitle", "aiTitle"} != required:
         raise ValueError("摘要字段不完整")
     for key in ["summary", "category", "conclusion"]:
         if not isinstance(note[key], str):
@@ -145,65 +186,82 @@ def save(db, args):
     for f in note["facts"]:
         if (
             not isinstance(f, dict)
-            or set(f) != {"kind", "text", "line"}
+            or set(f) - {"group"} != {"kind", "text", "line"}
+            or (
+                "group" in f
+                and (not isinstance(f["group"], str) or not f["group"].strip())
+            )
             or not isinstance(f["text"], str)
             or not isinstance(f["kind"], str)
+            or not f["kind"].strip()
+            or not f["text"].strip()
             or type(f["line"]) != int
             or not db.execute(
-                "SELECT 1 FROM entries WHERE id=? AND line=?", (args["id"], f["line"])
+                "SELECT 1 FROM entries WHERE id=? AND line=?", (uid, f["line"])
             ).fetchone()
         ):
             raise ValueError("知识条目必须指向真实的证据行")
+        if "group" in f:
+            f["group"] = redact(f["group"].strip())
         f["text"] = redact(f["text"])
-        f["kind"] = redact(f["kind"])
+        f["kind"] = redact(f["kind"].strip())
     if not note["summary"].strip() or not note["category"].strip():
         raise ValueError("摘要与分类不能为空")
-    if review is not None:
-        if (
-            not isinstance(review, dict)
-            or set(review) != {"decision", "confidence", "reason", "flags"}
-            or review["decision"] not in ("保留", "复核", "建议清理")
-            or type(review["confidence"]) is not int
-            or not 0 <= review["confidence"] <= 100
-            or not isinstance(review["reason"], str)
-            or not review["reason"].strip()
-            or not isinstance(review["flags"], list)
-            or not all(
-                isinstance(x, str) and x.strip() and len(x) <= 40
-                for x in review["flags"]
-            )
-        ):
-            raise ValueError("检测结论、理由、标签或置信度无效")
-        note["review"] = {
-            **review,
-            "reason": redact(review["reason"]),
-            "flags": list(dict.fromkeys(redact(x) for x in review["flags"])),
-            "engine": "AI",
-        }
-    # The shared write lock serializes concurrent review clients. A stale queue
-    # must never overwrite a completed revision or replace an existing summary.
-    old = db.execute(
-        "SELECT ai FROM insights WHERE id=? AND signature=?",
-        (args["id"], args["signature"]),
-    ).fetchone()
-    prior = json.loads(old[0]) if old and old[0] else {}
-    if prior and args.get("full") is not True:
-        if prior.get("review") or not review:
-            return {"message": "该版本已处理，已保留原结果", "skipped": True}
-        note = {**prior, "review": note["review"]}
-    elif not review and prior.get("review"):
-        note["review"] = prior["review"]
-    if len(json.dumps(note, ensure_ascii=False)) > 32000:
-        raise ValueError("摘要过长")
+    return note
+
+
+def cleanup_note(review):
+    if (
+        not isinstance(review, dict)
+        or set(review) != {"decision", "confidence", "reason", "flags"}
+        or review["decision"] not in ("保留", "复核", "建议清理")
+        or type(review["confidence"]) is not int
+        or not 0 <= review["confidence"] <= 100
+        or not isinstance(review["reason"], str)
+        or not review["reason"].strip()
+        or not isinstance(review["flags"], list)
+        or not all(
+            isinstance(x, str) and x.strip() and len(x) <= 40 for x in review["flags"]
+        )
+    ):
+        raise ValueError("检测结论、理由、标签或置信度无效")
+    return {
+        **review,
+        "reason": redact(review["reason"]),
+        "flags": list(dict.fromkeys(redact(x) for x in review["flags"])),
+        "engine": "AI",
+    }
+
+
+def save(db, args):
+    note = dict(args["note"]) if isinstance(args["note"], dict) else {}
+    review = note.pop("review", None)
+    kind = args.get("kind")
+    uid, signature = args["id"], args["signature"]
+    # 旧网页指令可能提交混合结果，票据仅允许写入本任务的字段。
+    if not kind and review is not None and note:
+        raise ValueError("请将清理建议与知识提炼分开提交")
+    cleanup = kind in ("cleanup", "selection") or (not kind and review is not None)
+    result = cleanup_note(review) if cleanup else knowledge_note(db, uid, note)
+    payload = json.dumps(result, ensure_ascii=False)
+    if len(payload) > 32000:
+        raise ValueError("分析结果过长")
+    field = "cleanup" if cleanup else "ai"
     with db:
-        if (
-            db.execute(
-                "UPDATE insights SET ai=? WHERE id=? AND signature=? AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=insights.id AND t.signature=insights.signature)",
-                (json.dumps(note, ensure_ascii=False), args["id"], args["signature"]),
-            ).rowcount
-            != 1
-        ):
+        old = db.execute(
+            f"SELECT {field} FROM tasks JOIN insights USING(id,signature) WHERE id=? AND signature=?",
+            (uid, signature),
+        ).fetchone()
+        if not old:
             raise ValueError("请先更新索引并重新核对会话版本")
+        if old[0] and args.get("full") is not True:
+            return {"message": "该版本已处理，已保留原结果", "skipped": True}
+        db.execute(
+            f"UPDATE insights SET {field}=? WHERE id=? AND signature=?",
+            (payload, uid, signature),
+        )
+        if cleanup:
+            return {"message": "已保存清理建议"}
         catalog.schema(db)
         indexed = db.execute(
             "SELECT 1 FROM search_fields WHERE id=? AND signature=? AND field='分类'",
@@ -252,6 +310,13 @@ def report(db, args):
     skip = args.get("skip", 0)
     total = 0
     names = project_names.read(db)
+    display = project_names.read(db, "project:")
+    aliases = (
+        dict(db.execute("SELECT id,alias FROM labels WHERE alias IS NOT NULL"))
+        if catalog.exists(db, "labels")
+        else {}
+    )
+    query = args.get("q", "").strip().casefold()
     paths = catalog.project_scope(db, args.get("project"))
     overrides = (
         {r[0]: r[1:] for r in db.execute("SELECT id,category,tags FROM taxonomy")}
@@ -281,24 +346,34 @@ def report(db, args):
             note.update(category="待 AI 分类", tags=[], facts=[])
         catalog.effective(note, overrides.get(r["id"]))
         note.pop("chars", None)
-        flags = note.get("review", {}).get("flags", [])
-        if args.get("flag") and args["flag"] not in flags:
+        note.pop("review", None)
+        if args.get("flag") and args["flag"] not in note["tags"]:
             continue
         if args.get("pending") and r["ai"]:
             continue
         if args.get("facts") and not note["facts"]:
             continue
-        if (
-            args.get("q", "").casefold()
-            not in (
-                str(r["title"])
-                + str(r["project"])
-                + names.get(r["project"], "")
-                + str(note)
-                + str(flags)
-            ).casefold()
-        ):
-            continue
+        # 只匹配内容，避免 summary、files 等 JSON 键名命中全库。
+        if query:
+            fields = [
+                r["title"],
+                r["project"],
+                aliases.get(r["id"]),
+                names.get(r["project"]),
+                display.get(r["project"]),
+                note.get("aiTitle"),
+                note.get("factsTitle"),
+                note["summary"],
+                note["category"],
+                note["conclusion"],
+                *note["keywords"],
+                *note["tags"],
+                *note["files"],
+            ]
+            for fact in note["facts"]:
+                fields.extend([fact.get("group"), fact["kind"], fact["text"]])
+            if not any(query in (field or "").casefold() for field in fields):
+                continue
         stats["分类"][note["category"]] += 1
         if args.get("category") and args["category"] != note["category"]:
             continue
@@ -319,6 +394,7 @@ def report(db, args):
                 id=r["id"],
                 signature=r["signature"],
                 title=redact(r["title"] or ""),
+                alias=redact(aliases.get(r["id"], "")) or None,
                 project=r["project"],
                 **(
                     {"chineseName": names[r["project"]]}
@@ -328,7 +404,6 @@ def report(db, args):
                 archived=r["archived"],
                 source=source,
                 ai=bool(r["ai"]),
-                flags=flags,
                 **note,
             )
         )

@@ -7,19 +7,18 @@ import { useQuery } from "@tanstack/react-query";
 import { read } from "@/api";
 import { useAction } from "@/hooks";
 import type { Card } from "@/type";
+import { HostTask } from "@/components/host-task";
 import { Relations } from "./relations";
 import { ProjectLabel } from "@/components/ui/project-label";
 import { Options } from "@/components/workspace/options";
 import { Source } from "@/components/workspace/controls";
 import { TaskProgress } from "@/components/ui/task-progress";
-/** @constant 与服务端允许保存的类型一致，项目关联仅作用于检索 */
+/** @constant 提供常用条目及专用关联类型，其他名称可直接输入 */
 const kinds = [
   "专题",
   "任务",
-  "业务规则",
-  "技术决策",
-  "开发规范",
   "个人偏好",
+  "长期记忆",
   "图片文字",
   "逻辑项目",
   "分类",
@@ -81,9 +80,10 @@ function Editor() {
   });
   const initial = params.get("kind");
   const list = useFilteredList(cards.data?.rows || [], {
-    placeholder: "搜索专题、决策、别名或项目",
+    placeholder: "搜索类型、标题、别名或项目",
     initial: initial ? { 知识类型: [initial] } : {},
     text: (c) => [
+      c.kind,
       c.title,
       c.body,
       ...c.aliases,
@@ -109,6 +109,15 @@ function Editor() {
   const job = useAction();
   return (
     <>
+      <details className="hub-card">
+        <summary>AI 跨会话整理</summary>
+        <p className="text-muted">
+          汇总重复内容、梳理前后变化并核对长期偏好。建议只在 AI
+          对话中展示，确认后才保存。
+        </p>
+        <HostTask kind="synthesis" />
+        <HostTask kind="remember" />
+      </details>
       {list.controls}
       <div className="hub-row">
         <button
@@ -135,15 +144,21 @@ function Editor() {
           onSubmit={(e) => {
             e.preventDefault();
             const form = new FormData(e.currentTarget);
+            const ids = String(form.get("ids")).split(/\s+/).filter(Boolean);
             const card = {
               ...draft,
+              kind: draft.kind.trim(),
               title: String(form.get("title")).trim(),
               body: String(form.get("body")).trim(),
               aliases: String(form.get("aliases"))
                 .split(/[,，]/)
                 .map((t) => t.trim())
                 .filter(Boolean),
-              ids: String(form.get("ids")).split(/\s+/).filter(Boolean),
+              ids,
+              // 解除关联时同步移除对应的证据，其他引用保持原版本。
+              evidence: draft.evidence?.filter((ref) => ids.includes(ref.id)),
+              timeline: undefined,
+              updated: undefined,
             };
             job.mutate(
               { action: "save_card", card },
@@ -165,12 +180,27 @@ function Editor() {
             </span>
           </div>
           {!draft.key && (
-            <Options
-              title="类型"
-              options={kinds}
-              value={[draft.kind]}
-              change={(v) => setDraft({ ...draft, kind: v[0] || draft.kind })}
-            />
+            <label className="hub-row">
+              类型
+              <input
+                className="field flex-1 min-w-0"
+                required
+                list="card-kinds"
+                placeholder="输入类型或选择已有类型"
+                value={draft.kind}
+                onChange={(e) => setDraft({ ...draft, kind: e.target.value })}
+              />
+              <datalist id="card-kinds">
+                {[
+                  ...new Set([
+                    ...kinds,
+                    ...(cards.data?.rows.map((c) => c.kind) || []),
+                  ]),
+                ].map((k) => (
+                  <option key={k} value={k} />
+                ))}
+              </datalist>
+            </label>
           )}
           <input
             required
@@ -183,7 +213,7 @@ function Editor() {
           <textarea
             className="field w-full min-h-28"
             name="body"
-            placeholder="记录业务规则、决策依据、验证情况、替代关系或图片文字"
+            placeholder="记录值得保留的内容、依据和后续变化"
             defaultValue={draft.body}
           />
           <input
@@ -242,6 +272,11 @@ function Editor() {
               <span className="hub-pill">
                 {c.kind} · {c.status}
               </span>
+              {c.updated && (
+                <time className="text-xs text-muted" dateTime={c.updated}>
+                  更新于 {new Date(c.updated).toLocaleString()}
+                </time>
+              )}
               <button
                 className="ml-auto text-accent"
                 disabled={!!draft}
@@ -274,12 +309,34 @@ function Editor() {
                 项目时间线
               </a>
             )}
-            {c.ids.map((id) => (
-              <div className="hub-row text-xs" key={id}>
-                {id}
-                <Source id={id} />
-              </div>
-            ))}
+            {!!c.timeline?.length && (
+              <details>
+                <summary>证据时间线 · {c.timeline.length}</summary>
+                {c.timeline.map((ref, i) => (
+                  <div key={i} className="hub-row text-xs mt-2">
+                    <span>{ref.time || "时间未知"}</span>
+                    <span className="wrap-anywhere">{ref.id}</span>
+                    {ref.stale ? (
+                      <span>来源已变化，请重新核实</span>
+                    ) : (
+                      <Source
+                        id={ref.id}
+                        line={ref.line}
+                        label={`第 ${ref.line} 行`}
+                      />
+                    )}
+                  </div>
+                ))}
+              </details>
+            )}
+            {c.ids
+              .filter((id) => !c.timeline?.some((ref) => ref.id === id))
+              .map((id) => (
+                <div className="hub-row text-xs" key={id}>
+                  {id}
+                  <Source id={id} />
+                </div>
+              ))}
           </div>
         ))}
       </div>

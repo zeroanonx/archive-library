@@ -40,6 +40,7 @@ export default function Projects() {
       </p>
       <section className="hub-card">
         <HostTask kind="projects" />
+        <HostTask kind="links" />
       </section>
       {list.controls}
       {query.error && <p role="alert">{query.error.message}</p>}

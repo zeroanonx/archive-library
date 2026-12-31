@@ -62,13 +62,53 @@ export default function Jobs() {
             r.state === "done" ||
             (r.total !== undefined && r.total > 0 && r.done !== undefined)) && (
             <TaskProgress
-              label={r.full ? "全量复核" : "任务进度"}
+              label={
+                r.retry
+                  ? "失败项重试"
+                  : r.limited
+                    ? "指定范围提炼"
+                    : r.full
+                      ? r.kind === "knowledge"
+                        ? "全量知识提炼"
+                        : "全量清理分析"
+                      : "任务进度"
+              }
               total={r.total}
               done={r.done}
               finished={r.state === "done"}
               awaitingCounts={r.state === "running"}
             />
           )}
+          <div className="hub-row text-xs text-muted tabular-nums">
+            {r.elapsed !== undefined && (
+              <span>
+                用时 {Math.floor(r.elapsed / 60)} 分 {r.elapsed % 60} 秒
+              </span>
+            )}
+            {["knowledge", "selection", "cleanup"].includes(r.kind) && (
+              <>
+                <span>本次已保存 {r.processed ?? 0} 条</span>
+                <span>失败 {r.failedCount ?? 0} 条</span>
+              </>
+            )}
+            {r.remaining !== undefined && <span>剩余 {r.remaining} 条</span>}
+            {r.state === "failed" && !!r.failedCount && !r.remaining && (
+              <button
+                className="act primary"
+                disabled={job.isPending}
+                onClick={() =>
+                  job.mutate({
+                    action: "job_control",
+                    kind: r.kind,
+                    mode: "retry",
+                    expires: r.expires,
+                  })
+                }
+              >
+                仅重试失败项
+              </button>
+            )}
+          </div>
           {r.tokens !== undefined && (
             <span className="text-xs text-muted">
               预计剩余输入约 {r.tokens.toLocaleString()} Token
@@ -84,7 +124,8 @@ export default function Jobs() {
                 (mode === "pause"
                   ? ["running", "stale"].includes(r.state)
                   : mode === "resume"
-                    ? ["paused", "failed"].includes(r.state)
+                    ? ["paused", "failed"].includes(r.state) &&
+                      !(r.failedCount && !r.remaining)
                     : !["done", "cancelled"].includes(r.state)) && (
                   <button
                     className="act"

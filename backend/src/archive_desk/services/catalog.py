@@ -2,21 +2,11 @@
 
 import json
 import re
+from collections import Counter
+from datetime import datetime
 
 from archive_desk.services import project_names
 
-KINDS = (
-    "专题",
-    "任务",
-    "业务规则",
-    "技术决策",
-    "开发规范",
-    "个人偏好",
-    "图片文字",
-    "逻辑项目",
-    "分类",
-    "标签",
-)
 STATES = (
     "未完成",
     "已完成",
@@ -98,14 +88,26 @@ def index_one(db, uid, signature, raw, ai, bodies=False):
             for m in MATCH.finditer(body or ""):
                 rows.add((m.lastgroup, m[0][:300], line))
     else:
-        db.execute("DELETE FROM search_fields WHERE id=? AND line IS NULL", (uid,))
+        # 重提炼时连同带原文行号的旧要点一起替换，保留正文提取的字段。
+        db.execute(
+            "DELETE FROM search_fields WHERE id=? AND (line IS NULL OR field IN ('知识','要点主题'))",
+            (uid,),
+        )
     for key, label in FIELDS.items():
         values = note.get(key, [])
         for value in values if isinstance(values, list) else [values]:
             if value:
                 rows.add((label, value, None))
+    if note.get("aiTitle"):
+        rows.add(("标题", note["aiTitle"], None))
+    if note.get("factsTitle"):
+        rows.add(("知识", note["factsTitle"], None))
     for fact in note.get("facts", []):
-        rows.add(("知识", f"{fact['kind']} · L{fact['line']} · {fact['text']}", None))
+        text = " · ".join(filter(None, [fact.get("group"), fact["kind"], fact["text"]]))
+        rows.add(("知识", text, fact["line"]))
+        rows.add(("要点主题", fact["kind"], fact["line"]))
+        if fact.get("group"):
+            rows.add(("要点主题", fact["group"], fact["line"]))
     db.executemany(
         "INSERT INTO search_fields VALUES(?,?,?,?,?)",
         ((uid, signature, *r) for r in rows),
@@ -129,6 +131,29 @@ def cards(db, kind=""):
     ]
 
 
+def timeline(db, card):
+    """展示前核对版本，来源变动时不把旧行号指向新内容。"""
+    rows = []
+    for ref in card.get("evidence", []):
+        record = db.execute(
+            """SELECT e.time,julianday(e.time) FROM entries e JOIN tasks t ON e.id=t.id
+            WHERE t.id=? AND t.signature=? AND e.line=?""",
+            (ref["id"], ref["signature"], ref["line"]),
+        ).fetchone()
+        rows.append(
+            {
+                **ref,
+                "time": record[0] if record else None,
+                "stale": not record,
+                "sort": record[1] if record else None,
+            }
+        )
+    rows.sort(key=lambda r: (r["sort"] is None, r["sort"]))
+    for row in rows:
+        row.pop("sort")
+    return rows
+
+
 def save(db, args):
     import uuid
 
@@ -138,12 +163,15 @@ def save(db, args):
     ):
         raise ValueError("请检查知识条目格式")
     key = item.get("key") or uuid.uuid4().hex
-    old = db.execute("SELECT revision FROM cards WHERE key=?", (key,)).fetchone()
+    old = db.execute("SELECT revision,data FROM cards WHERE key=?", (key,)).fetchone()
     revision = old[0] if old else 0
     if bool(old) != bool(item.get("key")) or item.get("revision", 0) != revision:
         raise ValueError("内容已变化，请刷新后重新确认")
     if (
-        item["kind"] not in KINDS
+        not item["kind"].strip()
+        or item["kind"] != item["kind"].strip()
+        or "|" in item["kind"]
+        or not item["kind"].isprintable()
         or item["status"] not in STATES
         or not item["title"].strip()
     ):
@@ -172,7 +200,31 @@ def save(db, args):
         k: item[k]
         for k in ("kind", "title", "body", "status", "paths", "ids", "aliases")
     }
-    card.update(key=key, revision=revision + 1)
+    refs = item.get("evidence", [])
+    if not isinstance(refs, list) or any(
+        not isinstance(ref, dict)
+        or set(ref) != {"id", "signature", "line"}
+        or ref["id"] not in item["ids"]
+        or not isinstance(ref["signature"], str)
+        or type(ref["line"]) is not int
+        or ref["line"] < 1
+        for ref in refs
+    ):
+        raise ValueError("证据须包含关联会话 ID、版本及原始行号")
+    if refs:
+        card["evidence"] = refs
+        # 允许在保留历史证据的情况下停用旧记忆，但不接受新的失效引用。
+        previous = json.loads(old[1]).get("evidence", []) if old else []
+        if any(
+            r["stale"]
+            for r in timeline(db, {"evidence": [v for v in refs if v not in previous]})
+        ):
+            raise ValueError("证据版本或行号已变化，请重新核实")
+    card.update(
+        key=key,
+        revision=revision + 1,
+        updated=datetime.now().astimezone().isoformat(timespec="seconds"),
+    )
     for field in ("aliases", "paths", "ids"):
         card[field] = list(dict.fromkeys(card[field]))
     with db:
@@ -226,7 +278,8 @@ def classify(db, args):
 
 
 def facets(db):
-    result = {}
+    kinds = Counter(card["kind"] for card in cards(db))
+    result = {"知识类型": [[kind, count] for kind, count in kinds.most_common()]}
     for key, expr in (
         ("项目", "project"),
         ("分支", "branch"),

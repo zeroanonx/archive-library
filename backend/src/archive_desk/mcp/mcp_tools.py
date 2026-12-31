@@ -76,10 +76,11 @@ def read(db, path, config, key, args):
             return explore.context(db, args)
         return explore.search(db, {**args, "timeline": key == "timeline"})
     if key in ("topics", "rules", "decisions", "preferences", "cards", "taxonomy"):
+        # 旧快捷工具无参数时仍可查到历史条目，显式指定的领域类型优先。
         kind = {
             "topics": "专题",
-            "rules": "开发规范",
-            "decisions": "技术决策",
+            "rules": args.get("kind", "开发规范"),
+            "decisions": args.get("kind", "技术决策"),
             "preferences": "个人偏好",
         }.get(key, args.get("kind", ""))
         rows = [
@@ -88,9 +89,15 @@ def read(db, path, config, key, args):
             if (key != "taxonomy" or card["kind"] in ("分类", "标签"))
             and (not args.get("status") or card["status"] == args["status"])
             and args.get("q", "").casefold()
-            in (card["title"] + card["body"]).casefold()
+            in " ".join(
+                [card["kind"], card["title"], card["body"], *card["aliases"]]
+            ).casefold()
         ]
-        return page(rows, {"limit": 20, **args})
+        result = page(rows, {"limit": 20, **args})
+        for card in result["rows"]:
+            if card.get("evidence"):
+                card["timeline"] = catalog.timeline(db, card)
+        return result
     if key == "messages" and not args.get("q"):
         # Project only the requested page before reconstructing image references.
         db.execute("BEGIN")
@@ -120,6 +127,7 @@ def read(db, path, config, key, args):
         if args.get("deep"):
             if len(args) != 1:
                 raise ValueError("deep 必须单独使用，按全库未检测顺序取证")
+            db.execute("BEGIN")
             return review_queue.host_task(db)
         return insights.report(db, args)
     if key == "dashboard":

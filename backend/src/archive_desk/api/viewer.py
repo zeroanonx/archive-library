@@ -161,7 +161,9 @@ class Handler(BaseHTTPRequestHandler):
                 if url.path == "/review-status":
                     return self.send(
                         200,
-                        json.dumps(review_queue.status(db)).encode(),
+                        json.dumps(
+                            review_queue.status(db, params.get("kind", "cleanup"))
+                        ).encode(),
                         "application/json",
                     )
                 if url.path in ("/dashboard", "/health", "/sensitive"):

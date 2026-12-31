@@ -23,7 +23,11 @@ def query(db, route, params, name):
     if route == "/facets":
         return catalog.facets(db)
     if route == "/cards":
-        return {"rows": catalog.cards(db, params.get("kind", ""))}
+        rows = catalog.cards(db, params.get("kind", ""))
+        for card in rows:
+            if card.get("evidence"):
+                card["timeline"] = catalog.timeline(db, card)
+        return {"rows": rows}
     if route == "/cleanup":
         db.execute("BEGIN")
         return collection.review(
@@ -33,6 +37,7 @@ def query(db, route, params, name):
                 "scope": "smart",
                 "limit": -1,
                 "compact": True,
+                "allResults": params.get("all") == "1",
             },
         )
     if route == "/insights":

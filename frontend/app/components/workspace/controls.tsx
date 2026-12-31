@@ -25,10 +25,14 @@ export function Toggle(props: {
   );
 }
 /** @function 同标签页定位原始记录，避免把会话 ID 加入浏览历史
- * @param props 指向已收录的完整 ID
+ * @param props 指向已收录的完整 ID、可选证据行及链接文案
  * @return 返回阅读区的链接
  */
-export function Source(props: { id: string; line?: number | null }) {
+export function Source(props: {
+  id: string;
+  line?: number | null;
+  label?: string;
+}) {
   return (
     <button
       className="text-accent underline underline-offset-4"
@@ -39,7 +43,7 @@ export function Source(props: { id: string; line?: number | null }) {
         location.assign("/");
       }}
     >
-      查看原文
+      {props.label || "查看原文"}
     </button>
   );
 }

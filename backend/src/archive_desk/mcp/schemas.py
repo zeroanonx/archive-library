@@ -68,6 +68,7 @@ def register(
 
 
 NOTE = obj(
+    {},
     {
         "summary": TEXT,
         "category": TEXT,
@@ -75,9 +76,11 @@ NOTE = obj(
         "tags": array(TEXT),
         "files": array(TEXT),
         "conclusion": STRING,
-        "facts": array(obj({"kind": TEXT, "text": TEXT, "line": POSITIVE})),
-    },
-    {
+        "aiTitle": TEXT,
+        "factsTitle": TEXT,
+        "facts": array(
+            obj({"kind": TEXT, "text": TEXT, "line": POSITIVE}, {"group": TEXT})
+        ),
         "review": obj(
             {
                 "decision": choice("保留", "复核", "建议清理"),
@@ -85,12 +88,12 @@ NOTE = obj(
                 "reason": TEXT,
                 "flags": array(TEXT),
             }
-        )
+        ),
     },
 )
 register(
     "insights",
-    "网页限定范围必须传 deep=true 和原 ticket。默认增量跳过已完成版本，待检用 deep=true 单独使用，返回下一条待检会话、版本、消息和剩余数，paged=true 时用 archive_messages 分页。分页检索自动摘要、标签、文件、结论和项目知识。weekly 最近七个归档日，facts 只看规则与决策，pending 待 AI 提炼。flag 精确筛选已回写的标签。",
+    "网页知识提炼和清理分析均须传 deep=true 和原 ticket，按任务独立取下一条。无票据的 deep=true 仅用于智能清理，返回下一条待检会话、版本、消息和剩余数，paged=true 时用 archive_messages 分页。分页检索自动摘要、标签、文件、结论和会话要点。weekly 最近七个归档日，facts 只看附原文依据的要点，pending 待 AI 提炼。flag 精确筛选知识标签。",
     optional={
         **PAGE,
         "project": STRING,
@@ -109,7 +112,7 @@ register(
 )
 register(
     "annotate",
-    "默认增量，已有结论不覆盖。仅用户明确要求全量重做时可传 full=true。网页任务以原 kind 与 ticket 的范围为准。按来源版本保存你提炼的摘要、分类、标签、结论和含证据行号的项目知识。",
+    "默认增量，已有结论不覆盖。仅用户明确要求全量重做时可传 full=true。网页任务以原 kind 与 ticket 的范围为准。清理和所选会话只提交 note.review。知识提炼提交 summary、category、keywords、tags、files、conclusion、facts。另拟 aiTitle，有要点时提供 factsTitle，多组要点逐条附 group。根据每段会话原话和主题归纳标题、分类、标签及每条 kind 和 text，不预设职业或套用固定术语。line 须为真实行号。",
     {**ROW, "note": NOTE},
     {"kind": choice("selection", "knowledge", "cleanup"), "ticket": TEXT, "full": BOOL},
     write=True,
@@ -123,7 +126,7 @@ register(
         "state": choice("running", "paused", "done", "failed"),
         "report": TEXT,
     },
-    optional={"done": NUMBER, "total": POSITIVE},
+    optional={"done": NUMBER, "total": POSITIVE, "failedRow": obj(ROW)},
     write=True,
 )
 register("dashboard", "查看同步异常、容量、备份设置和最近操作记录。")
@@ -292,10 +295,10 @@ register(
 )
 register(
     "sync",
-    "同步来源。若 ai_queue.enabled 为真，按 Skill 说明用 archive_insights(pending=true) 提炼待整理会话，用 archive_annotate 保存含 review 的 note。",
+    "同步来源。若 ai_queue.enabled 为真，按 Skill 说明用 archive_insights(pending=true) 提炼待整理会话，用 archive_annotate 只保存知识提炼结果，不附 review。",
     write=True,
 )
-register("index", "只更新需求索引，不重新导入会话。", write=True)
+register("index", "只更新会话索引，不重新导入会话。", write=True)
 register(
     "project_names",
     "仅保存明确同意的项目中文名。changes 每项用原路径 project、现有中文名 previous（未设置传空串）和建议中文名 chineseName，不改短名、路径或别名。",
@@ -435,7 +438,8 @@ FILTERS = {
     **PAGE,
 }
 register(
-    "facets", "列出项目路径与中英文名称、客户端、分支、分类、标签、关键词及会话数。"
+    "facets",
+    "列出项目路径与中英文名称、客户端、分支、分类、标签、关键词及会话数，知识类型按已保存条目统计。",
 )
 register(
     "context",
@@ -449,14 +453,14 @@ register(
 )
 register(
     "related",
-    "按共同文件、提交、标签、工单和接口返回关联证据。",
+    "按共同关键词、要点主题、文件、提交、标签、工单和接口返回关联证据。",
     {"related": TEXT},
     FILTERS,
 )
 for name, label in (
     ("topics", "专题"),
-    ("decisions", "技术决策"),
-    ("rules", "开发规范"),
+    ("decisions", "决策类条目，可传实际 kind，省略时查旧版技术决策"),
+    ("rules", "约定类条目，可传实际 kind，省略时查旧版开发规范"),
     ("preferences", "个人偏好"),
     ("taxonomy", "分类与标签"),
     ("cards", "知识条目"),
@@ -469,7 +473,7 @@ for name, label in (
 register("jobs", "读取本库网页任务进度与近期报告。")
 register(
     "save_card",
-    "预览并保存专题、业务规则、开发规范、个人偏好、图片文字、逻辑项目、分类、标签或技术决策。编辑须携带 key、revision。",
+    "预览并保存知识条目，kind 按内容命名，可复用已有类型。图片文字、逻辑项目、分类和标签保留专用关联功能。来源 evidence 每项提供已关联的 id、signature、line。编辑携带 key、revision 和保留的 evidence，不回传 timeline、updated。",
     {
         "card": obj(
             {
@@ -481,7 +485,11 @@ register(
                 "ids": array(TEXT),
                 "aliases": array(TEXT),
             },
-            {"key": TEXT, "revision": POSITIVE},
+            {
+                "key": TEXT,
+                "revision": POSITIVE,
+                "evidence": array(obj({**ROW, "line": POSITIVE})),
+            },
         )
     },
     write=True,

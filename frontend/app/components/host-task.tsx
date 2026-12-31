@@ -1,6 +1,6 @@
 "use client";
 import { useToast } from "@/components/ui/toast";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { TaskProgress } from "@/components/ui/task-progress";
 import { CircleAlert, CircleCheck, Copy } from "lucide-react";
@@ -9,13 +9,18 @@ import type { Session } from "@/type";
 
 /** @enum 与完整 MCP 的 archive_feedback.kind 对应，区分同一库的并行任务 */
 export const labels = {
-  topic: "整理需求专题",
-  memory: "核对规则与偏好",
+  ask: "向知识库提问",
+  synthesis: "发现专题与变化时间线",
+  remember: "整理长期记忆",
+  audit: "检查知识冲突与时效",
+  links: "发现跨来源项目关联",
+  topic: "整理专题",
+  memory: "提炼长期偏好与约定",
   taxonomy: "建议分类与标签",
   ocr: "识别归档图片文字",
   selection: "评估所选会话",
-  cleanup: "深度清理评估",
-  knowledge: "整理知识",
+  cleanup: "智能清理",
+  knowledge: "知识提炼",
   clients: "发现客户端",
   health: "诊断知识库",
   sensitive: "评估敏感信息风险",
@@ -33,11 +38,13 @@ export const labels = {
 export function HostTask(props: {
   kind: keyof typeof labels;
   completed?: boolean;
-  /** 外层已展示复核进度时，仅显示任务状态与本次计数。 */
+  /** 外层已展示分析进度时，仅显示任务状态与更新时间。 */
   progressInParent?: boolean;
   rows?: Pick<Session, "id" | "signature">[];
 }) {
   const { kind } = props;
+  const [question, setQuestion] = useState("");
+  const operation = kind === "knowledge" ? "知识提炼" : "清理分析";
   const notify = useToast();
   const client = useQueryClient();
   const {
@@ -64,7 +71,13 @@ export function HostTask(props: {
       : latest;
   const begin = useMutation({
     mutationFn: (full: boolean) =>
-      manage({ action: "host_begin", kind, rows, full }),
+      manage({
+        action: "host_begin",
+        kind,
+        rows,
+        full,
+        question: kind === "ask" ? question : undefined,
+      }),
     retry: false,
     onSuccess: async () => {
       await refetch();
@@ -72,42 +85,72 @@ export function HostTask(props: {
   });
   const state = error ? undefined : data?.state;
   const active = state === "waiting" || state === "running";
+  const needsRetry = state === "failed" && !!data?.failedCount;
   useEffect(() => {
-    if (state === "running" && (kind === "knowledge" || kind === "cleanup")) {
-      void client.invalidateQueries({ queryKey: ["review-status"] });
+    if (!state || state === "idle" || state === "waiting") return;
+    if (kind === "cleanup" || kind === "knowledge" || kind === "selection") {
+      const domain = kind === "selection" ? "cleanup" : kind;
+      void client.invalidateQueries({ queryKey: ["review-status", domain] });
+      if (state !== "running") {
+        void client.invalidateQueries({
+          queryKey: [domain === "cleanup" ? "cleanup" : "insights"],
+        });
+        if (domain === "knowledge")
+          for (const key of ["dashboard", "sessions", "explore", "facets"])
+            void client.invalidateQueries({ queryKey: [key] });
+      }
       return;
     }
-    if (!state || state === "idle" || state === "waiting") return;
     const keys =
       kind === "projects"
         ? ["library"]
         : kind === "clients"
           ? ["clients", "library"]
-          : kind === "cleanup" || kind === "knowledge" || kind === "selection"
-            ? ["review-status", "cleanup", "dashboard", "insights"]
-            : [];
+          : [];
     for (const key of keys) void client.invalidateQueries({ queryKey: [key] });
   }, [state, kind, client]);
   const review =
     kind === "selection" || kind === "knowledge" || kind === "cleanup";
   return (
     <div className="space-y-3 min-w-0">
+      {kind === "ask" &&
+        (active || state === "paused" || state === "stale" ? (
+          <p className="wrap-anywhere">本次问题 · {data?.question}</p>
+        ) : (
+          <textarea
+            className="field w-full my-2"
+            maxLength={1000}
+            aria-label="知识库问题"
+            placeholder="上次活动有哪些经验可以复用？"
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+          />
+        ))}
       <div className="flex gap-3 items-center flex-wrap">
         <b>{labels[kind]}</b>
         {!error &&
           !active &&
+          !needsRetry &&
           state !== "paused" &&
           state !== "stale" &&
           !props.completed && (
             <button
               type="button"
               className="act ml-auto"
-              disabled={!latest || begin.isPending}
+              disabled={
+                !latest ||
+                begin.isPending ||
+                (kind === "ask" && !question.trim())
+              }
               onClick={() => begin.mutate(false)}
             >
-              {state === "done" || state === "failed" || state === "cancelled"
-                ? "生成新指令"
-                : "交给 AI"}
+              {props.progressInParent && data?.full
+                ? `生成增量${operation}指令`
+                : state === "done" ||
+                    state === "failed" ||
+                    state === "cancelled"
+                  ? "生成新指令"
+                  : "交给 AI"}
             </button>
           )}
       </div>
@@ -140,14 +183,14 @@ export function HostTask(props: {
       {review &&
         !error &&
         !active &&
+        !needsRetry &&
         state !== "paused" &&
         state !== "stale" && (
           <details className="text-xs text-muted">
-            <summary className="cursor-pointer">全量复核选项</summary>
+            <summary className="cursor-pointer">全量{operation}选项</summary>
             <p className="my-2">
               将重新评估{kind === "selection" ? "所选会话" : "全部会话"}
-              ，逐条覆盖已有 AI 摘要和复核结论。仅生成指令，发送给 AI
-              后才会执行。
+              ，仅覆盖已有{operation}结果。仅生成指令，发送给 AI 后才会执行。
             </p>
             <button
               type="button"
@@ -155,19 +198,28 @@ export function HostTask(props: {
               disabled={!latest || begin.isPending}
               onClick={() => begin.mutate(true)}
             >
-              生成全量复核指令
+              生成全量{operation}指令
             </button>
           </details>
         )}
+      {needsRetry && (
+        <a className="underline text-accent" href="/workspace/jobs">
+          有 {data?.failedCount} 条失败，前往任务中心继续处理
+        </a>
+      )}
       {begin.isPending && <TaskProgress label="正在生成指令" />}
       {data && active && (
         <>
           {state === "waiting" && (
             <p className="text-muted">
               {review &&
-                (data.full
-                  ? "全量复核，将覆盖原结果。"
-                  : "增量复核，跳过已完成版本。")}
+                (data.retry
+                  ? "仅重试已登记的失败项。"
+                  : data.limited
+                    ? "仅重新提炼指定范围。"
+                    : data.full
+                      ? `全量${operation}，仅覆盖该任务的原结果。`
+                      : `增量${operation}，跳过已完成版本。`)}
               复制指令，发给已连接 Archive Desk 完整 MCP 的
               AI。网页会自动刷新进度，完整报告请在 AI 对话中查看。指令 24
               小时内有效，云端模型可能接收数据并计费。
@@ -181,11 +233,6 @@ export function HostTask(props: {
                   className="flex flex-wrap items-center gap-3 text-xs tabular-nums"
                 >
                   <span className="font-medium">AI 处理中</span>
-                  {data.full && data.total !== undefined && (
-                    <span>
-                      本次全量复核 {data.done} / {data.total}
-                    </span>
-                  )}
                   <time className="ml-auto text-muted">{data.at}</time>
                 </div>
               ) : (

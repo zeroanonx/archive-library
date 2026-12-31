@@ -15,7 +15,11 @@ import type {
   Overview,
 } from "./archive";
 
+type CardEvidence = { id: string; signature: string; line: number };
 export type Card = {
+  evidence?: CardEvidence[];
+  timeline?: (CardEvidence & { time: string | null; stale: boolean })[];
+  updated?: string;
   key?: string;
   revision?: number;
   title: string;
@@ -40,6 +44,12 @@ export type Hit = Session & {
   score: number;
 };
 export type Job = {
+  limited?: boolean;
+  retry?: boolean;
+  remaining?: number;
+  failedCount?: number;
+  processed?: number;
+  elapsed?: number;
   full?: boolean;
   kind: string;
   state: string;
@@ -50,7 +60,13 @@ export type Job = {
   tokens?: number;
 };
 export type Responses = {
-  explore: { total: number; rows: Hit[]; indexed: boolean };
+  explore: {
+    total: number;
+    rows: Hit[];
+    cards: Card[];
+    cardTotal: number;
+    indexed: boolean;
+  };
   cards: { rows: Card[] };
   facets: {
     groups: Record<string, [string, number][]>;
@@ -61,8 +77,16 @@ export type Responses = {
   };
   jobs: { rows: Job[] };
   handoff: {
+    question?: string;
+    tokens?: number;
     done?: number;
     total?: number;
+    limited?: boolean;
+    retry?: boolean;
+    remaining?: number;
+    failedCount?: number;
+    processed?: number;
+    elapsed?: number;
     full?: boolean;
     rows?: { id: string; signature: string }[] | null;
     state:
@@ -79,7 +103,13 @@ export type Responses = {
     at?: string;
   };
   "review-status": ReviewStatus;
-  cleanup: { rows: (Session & { flags: string[]; review?: Review })[] };
+  cleanup: {
+    rows: (Session & {
+      flags: string[];
+      choice?: "mistake" | "never";
+      review?: Review;
+    })[];
+  };
   progress: { request?: string; done: number; total: number };
   dashboard: Dashboard;
   health: Scan;

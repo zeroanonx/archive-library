@@ -7,6 +7,7 @@ export type Library = {
   projects: { path: string; n: number }[];
 };
 export type Session = {
+  aiTitle?: string;
   alias: string | null;
   pinned: number;
   starred: number;
@@ -55,6 +56,14 @@ export type Overview = {
   schedule: { enabled: boolean; loaded: boolean; time: string };
 };
 export type Operation = {
+  question?: string;
+  scope?: {
+    project?: string;
+    start?: string;
+    end?: string;
+    id?: string;
+    signature?: string;
+  };
   card?: import("./responses").Card;
   category?: string;
   tags?: string[];

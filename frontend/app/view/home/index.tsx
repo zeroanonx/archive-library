@@ -521,7 +521,8 @@ export default function Home() {
         >
           {rows.map((row, i) => {
             const date = row.archived?.slice(0, 10) || "日期未知";
-            const title = row.alias || sessionTitle(row.title);
+            const title =
+              row.alias || row.aiTitle || sessionTitle(row.title, !keyword);
             return (
               <div key={row.id}>
                 {(row.pinned !== rows[i - 1]?.pinned ||
@@ -552,7 +553,7 @@ export default function Home() {
                   <button
                     title={row.title || ""}
                     aria-current={active.id === row.id}
-                    className="session min-w-0 pr-3"
+                    className="session min-w-0 pr-3.5 py-2.5"
                     onClick={() => {
                       setSelected(row.id);
                       setReading(true);
@@ -576,8 +577,8 @@ export default function Home() {
                         <Highlight text={row.snippet} keyword={keyword} />
                       </span>
                     )}
-                    <span className="flex items-center gap-1.5 mt-2 text-xs text-muted">
-                      <span className="truncate max-w-[48%] font-medium">
+                    <span className="flex items-center gap-2 mt-1 text-xs leading-5 text-muted">
+                      <span className="truncate max-w-[40%] shrink-0">
                         {clientNames.get(clientOf(row.id)) || clientOf(row.id)}
                       </span>
                       {project && row.branch ? (
@@ -590,8 +591,9 @@ export default function Home() {
                       ) : (
                         !project && (
                           <>
-                            <Folder size={13} />
+                            <span aria-hidden>·</span>
                             <ProjectLabel
+                              layout="compact"
                               path={row.project}
                               library={library.data}
                             />

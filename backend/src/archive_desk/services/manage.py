@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 from contextlib import closing
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -165,10 +166,20 @@ def restore(db, directory, name):
             db.execute(
                 "INSERT INTO main.project_aliases SELECT alias,project FROM snapshot.project_aliases"
             )
-        for table in ("removed_images", "insights"):
+        for table in ("removed_images", "insights", "cleanup_choices"):
             if db.execute(
                 "SELECT 1 FROM snapshot.sqlite_master WHERE name=?", (table,)
             ).fetchone():
+                if table == "insights" and not any(
+                    col[1] == "cleanup"
+                    for col in db.execute("PRAGMA snapshot.table_info(insights)")
+                ):
+                    db.execute("DELETE FROM main.insights")
+                    db.execute("""INSERT INTO main.insights(id,signature,question,flags,note,ai)
+                                SELECT id,signature,question,flags,note,ai FROM snapshot.insights
+                                WHERE id NOT IN (SELECT id FROM deleted)""")
+                    insights.split_reviews(db)
+                    continue
                 db.execute(f"DELETE FROM main.{table}")
                 db.execute(
                     f"INSERT INTO main.{table} SELECT * FROM snapshot.{table} WHERE id NOT IN (SELECT id FROM deleted)"
@@ -356,26 +367,84 @@ def execute(path, body, progress=None):
                     and body["kind"] not in ("knowledge", "cleanup", "selection")
                 ):
                     raise ValueError("无效的复核范围")
-                if full and body["kind"] != "selection":
+                scope = body.get("scope")
+                if scope is not None:
+                    if (
+                        body["kind"] != "knowledge"
+                        or not full
+                        or not isinstance(scope, dict)
+                        or not scope
+                    ):
+                        raise ValueError("请先指定知识提炼范围")
+                    if set(scope) == {"id", "signature"}:
+                        if not all(isinstance(v, str) and v for v in scope.values()):
+                            raise ValueError("请选择有效的会话版本")
+                        rows = [scope]
+                    else:
+                        if set(scope) - {"project", "start", "end"} or not all(
+                            isinstance(v, str) and v.strip() for v in scope.values()
+                        ):
+                            raise ValueError("无效的提炼范围")
+                        start = date.fromisoformat(
+                            scope.get("start", "0001-01-01")
+                        ).isoformat()
+                        end = date.fromisoformat(
+                            scope.get("end", "9999-12-31")
+                        ).isoformat()
+                        if start > end:
+                            raise ValueError("开始日期晚于结束日期")
+                        rows = [
+                            {"id": uid, "signature": sig}
+                            for uid, sig in db.execute(
+                                """SELECT id,signature FROM tasks WHERE (:project IS NULL OR project=:project)
+                            AND (:dated=0 OR substr(archived,1,10) BETWEEN :start AND :end)
+                            ORDER BY archived DESC,id""",
+                                {
+                                    "project": scope.get("project"),
+                                    "dated": int("start" in scope or "end" in scope),
+                                    "start": start,
+                                    "end": end,
+                                },
+                            )
+                        ]
+                    if not rows:
+                        raise ValueError("范围内没有会话")
+                    indexed = set(
+                        map(
+                            tuple,
+                            db.execute(
+                                "SELECT id,signature FROM tasks JOIN insights USING(id,signature)"
+                            ),
+                        )
+                    )
+                    if any((r["id"], r["signature"]) not in indexed for r in rows):
+                        raise ValueError("会话已变化或缺少索引，请刷新")
+                elif full and body["kind"] != "selection":
                     rows = [
                         {"id": r[0], "signature": r[1]}
                         for r in db.execute(
                             "SELECT id,signature FROM tasks ORDER BY archived DESC,id"
                         )
                     ]
-                return host_tasks.begin(path, body["kind"], rows, full)
+                return host_tasks.begin(
+                    path,
+                    body["kind"],
+                    rows,
+                    full,
+                    limited=scope is not None,
+                    question=body.get("question", ""),
+                )
             if action == "feedback":
                 return host_tasks.feedback(db, path, body)
             if action == "annotate":
                 if "ticket" in body or "kind" in body:
                     task = host_tasks.check_annotation(path, body)
                     result = insights.save(db, {**body, "full": task["full"]})
-                    if task["full"]:
+                    if task["full"] or task.get("retry"):
                         task["position"] += 1
-                        host_tasks.store(path, body["kind"], task)
-                    else:
-                        # Incremental writes also signal activity without rewriting the prompt.
-                        host_tasks.location(path, body["kind"]).touch()
+                    if not result.get("skipped"):
+                        task["processed"] = task.get("processed", 0) + 1
+                    host_tasks.store(path, body["kind"], task)
                     return result
                 return insights.save(db, body)
             if action == "ai_policy":
@@ -513,6 +582,25 @@ def execute(path, body, progress=None):
                     "message": f"已收录 {len(ids) - len(failed)} 条，失败 {len(failed)} 条",
                     "failed": failed,
                 }
+            if action == "cleanup_choice":
+                choice = body["value"]
+                uid, signature = body["id"], body["signature"]
+                if choice not in ("never", "mistake", "clear"):
+                    raise ValueError("无效的清理标记")
+                with db:
+                    if not db.execute(
+                        "SELECT 1 FROM tasks WHERE id=? AND signature=?",
+                        (uid, signature),
+                    ).fetchone():
+                        raise ValueError("会话已变化，请刷新")
+                    if choice == "clear":
+                        db.execute("DELETE FROM cleanup_choices WHERE id=?", (uid,))
+                    else:
+                        db.execute(
+                            "REPLACE INTO cleanup_choices VALUES(?,?,?)",
+                            (uid, signature, choice),
+                        )
+                return {"message": "已更新清理保护"}
             if action == "label":
                 uid = body["id"]
                 key = body["field"]

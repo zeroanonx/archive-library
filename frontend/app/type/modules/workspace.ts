@@ -26,17 +26,17 @@ export type Dashboard = {
   policy: { keep: number; folder: string };
 };
 export type Insight = Finding & {
-  flags: string[];
   source: string;
   ai: boolean;
-  review?: Review;
   summary: string;
   category: string;
   tags: string[];
   keywords: string[];
   conclusion: string;
   files: string[];
-  facts: { kind: string; text: string; line: number }[];
+  aiTitle?: string;
+  factsTitle?: string;
+  facts: { group?: string; kind: string; text: string; line: number }[];
 };
 export type Report = {
   total: number;

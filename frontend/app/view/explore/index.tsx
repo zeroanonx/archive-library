@@ -129,19 +129,7 @@ function Results() {
         name !== "分支",
       ]
     ),
-    [
-      "kind",
-      "知识类型",
-      [
-        "任务",
-        "专题",
-        "业务规则",
-        "技术决策",
-        "个人偏好",
-        "开发规范",
-        "图片文字",
-      ],
-    ],
+    ["kind", "知识类型", (f?.groups["知识类型"] || []).map(([name]) => name)],
     ["date", "时间类型", ["归档", "开始", "消息"]],
     [
       "status",
@@ -196,7 +184,7 @@ function Results() {
             aria-label="检索全部知识"
             type="search"
             maxLength={200}
-            placeholder="搜索提问、结论、文件、接口或提交号"
+            placeholder="搜索会话、要点、标签或文件"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
           />
@@ -363,6 +351,35 @@ function Results() {
           还有 {f.total - f.indexed} 条会话未建字段索引，前往更新
         </a>
       )}
+      <details className="hub-card">
+        <summary>向知识库提问</summary>
+        <p className="text-muted">
+          请在问题中写明项目或时间范围。宿主 AI
+          会检索原文并在对话中回答，不使用上方筛选。
+        </p>
+        <HostTask kind="ask" />
+      </details>
+      {!!data?.cardTotal && (
+        <section className="hub-card">
+          <h2>独立条目 · {data.cardTotal}</h2>
+          {data.cards.map((c) => (
+            <details key={c.key}>
+              <summary>
+                {c.title} · {c.kind} · {c.status}
+              </summary>
+              <p className="whitespace-pre-wrap">{c.body}</p>
+              <a
+                className="underline"
+                href={
+                  "/workspace/notebook?" + new URLSearchParams({ kind: c.kind })
+                }
+              >
+                管理同类条目
+              </a>
+            </details>
+          ))}
+        </section>
+      )}
       <div className="hub-row">
         <strong>{data?.total ?? 0} 条会话</strong>
         <button
@@ -410,7 +427,7 @@ function Results() {
       </div>
       {chosen.length > 0 && (
         <details className="hub-card">
-          <summary>交给 AI · 专题、规则、分类与图片识别</summary>
+          <summary>交给 AI · 专题、偏好、分类与图片识别</summary>
           <p className="text-muted">
             只处理勾选的会话。图片可能含有个人信息，请确认可以发送给所用模型。
           </p>
@@ -464,7 +481,7 @@ function Results() {
         </form>
       )}
 
-      {data && !rows.length && (
+      {data && !rows.length && !data.cardTotal && (
         <p className="text-muted">没有匹配结果，请尝试调整筛选条件。</p>
       )}
       <div className="hub-list">
@@ -484,7 +501,7 @@ function Results() {
                     )
                   }
                 />
-                {r.alias || r.title || r.id}
+                {r.alias || r.aiTitle || r.title || r.id}
               </label>
               <Source id={r.id} line={r.line} />
             </div>
@@ -550,7 +567,7 @@ function Results() {
       </div>
       {data && (
         <Pagination
-          total={data.total}
+          total={Math.max(data.total, data.cardTotal)}
           skip={skip}
           size={Number(filters.limit || 20)}
           change={(next, size) =>

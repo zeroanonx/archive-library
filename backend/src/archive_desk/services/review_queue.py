@@ -5,15 +5,16 @@ import json
 from archive_desk.services import insights
 
 
-def pending(db):
+def pending(db, kind="cleanup"):
+    if kind not in ("cleanup", "knowledge"):
+        raise ValueError("无效的分析类型")
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='insights'").fetchone():
         return []
     rows = []
-    for uid, signature, note, ai in db.execute("""SELECT t.id,t.signature,i.note,i.ai
+    column = "i.ai" if kind == "knowledge" else insights.cleanup_column(db)
+    for uid, signature, note in db.execute(f"""SELECT t.id,t.signature,i.note
         FROM tasks t JOIN insights i USING(id,signature)
-        ORDER BY t.archived DESC,t.id"""):
-        if ai and json.loads(ai).get("review"):
-            continue
+        WHERE {column} IS NULL ORDER BY t.archived DESC,t.id"""):
         chars = json.loads(note).get("chars")
         if chars is None:
             chars = db.execute(
@@ -23,8 +24,32 @@ def pending(db):
     return rows
 
 
-def status(db):
-    rows = pending(db)
+def estimate_tokens(chars):
+    # 增量和全量按相同的正文折算比例和每条指令开销估算。
+    return chars // 2 + 650
+
+
+def full_tokens(db, remaining):
+    """只统计本次尚未处理的锁定版本，缺少匹配索引时不展示部分估算。"""
+    if not remaining:
+        return 0
+    versions = {(row["id"], row["signature"]) for row in remaining}
+    total = 0
+    for uid, signature, note in db.execute(
+        "SELECT id,signature,note FROM tasks JOIN insights USING(id,signature)"
+    ):
+        if (uid, signature) not in versions:
+            continue
+        chars = json.loads(note).get("chars")
+        if chars is None:
+            return None
+        total += estimate_tokens(chars)
+        versions.remove((uid, signature))
+    return None if versions else total
+
+
+def status(db, kind="cleanup"):
+    rows = pending(db, kind)
     indexed = (
         db.execute(
             "SELECT count(*) FROM tasks t JOIN insights i USING(id,signature)"
@@ -35,7 +60,7 @@ def status(db):
     return {
         "total": indexed,
         "pending": len(rows),
-        "tokens": sum(r["chars"] // 2 + 650 for r in rows),
+        "tokens": sum(estimate_tokens(r["chars"]) for r in rows),
     }
 
 
@@ -53,9 +78,9 @@ def entry(db, item):
     return {**item, "messages": messages, "paged": False}
 
 
-def host_task(db):
-    db.execute("BEGIN")
-    rows = pending(db)
+def host_task(db, kind="cleanup", failures=()):
+    skipped = {(r["id"], r["signature"]) for r in failures}
+    rows = [r for r in pending(db, kind) if (r["id"], r["signature"]) not in skipped]
     if not rows:
         return {"remaining": 0}
     return {"remaining": len(rows), **entry(db, rows[0])}

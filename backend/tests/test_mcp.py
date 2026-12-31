@@ -233,6 +233,29 @@ class ProtocolTest(unittest.TestCase):
             },
         )
         self.assertEqual(self.call("topics")["total"], 1)
+        self.confirmed(
+            "save_card",
+            card={
+                "title": "发布前检查",
+                "kind": "选题标准",
+                "evidence": [
+                    {"id": item["id"], "signature": item["signature"], "line": 1}
+                ],
+                "status": "当前有效",
+                "body": "先核对采访授权",
+                "ids": [item["id"]],
+                "paths": [],
+                "aliases": [],
+            },
+        )
+        self.assertIn(["选题标准", 1], self.call("facets")["groups"]["知识类型"])
+        for tool in ("rules", "cards"):
+            self.assertEqual(self.call(tool, kind="选题标准")["total"], 1)
+        self.assertFalse(
+            self.call("cards", kind="选题标准")["rows"][0]["timeline"][0]["stale"]
+        )
+        self.assertEqual(self.call("rules")["total"], 0)
+        self.assertEqual(self.call("search", filters={"kind": "选题标准"})["total"], 1)
         self.assertEqual(self.call("jobs")["rows"], [])
         self.start(full=False)
         self.assertEqual(self.call("search", filters={"category": "排障"})["total"], 1)
@@ -315,8 +338,19 @@ class ProtocolTest(unittest.TestCase):
         }
         self.call("annotate", fail=True, **target, note=note)
         note["facts"][0]["line"] = 1
+        note["factsTitle"] = "任务暂停的原因"
+        note["facts"][0]["kind"] = "暂停原因"
         self.call("annotate", **target, note=note)
-        self.assertTrue(self.call("insights", facts=True)["rows"][0]["ai"])
+        stored = self.call("insights", facts=True)["rows"][0]
+        self.assertTrue(stored["ai"])
+        self.assertEqual(stored["factsTitle"], note["factsTitle"])
+        self.assertEqual(stored["facts"], note["facts"])
+        self.assertEqual(
+            self.call("search", filters={"field": "知识", "q": note["factsTitle"]})[
+                "total"
+            ],
+            1,
+        )
         self.assertEqual(self.call("insights", pending=True)["total"], 0)
         task = self.call("insights", deep=True)
         self.assertEqual(task["id"], item["id"])
@@ -328,9 +362,9 @@ class ProtocolTest(unittest.TestCase):
             "confidence": 101,
             "flags": [],
         }
-        self.call("annotate", fail=True, **target, note=note)
+        self.call("annotate", fail=True, **target, note={"review": note["review"]})
         note["review"]["confidence"] = 92
-        self.call("annotate", **target, note=note)
+        self.call("annotate", **target, note={"review": note["review"]})
         self.assertEqual(self.call("insights", deep=True)["remaining"], 0)
         self.assertEqual(self.call("review", scope="smart")["total"], 0)
         self.assertEqual(self.call("health", sensitive=True)["total"], 0)
@@ -346,7 +380,7 @@ class ProtocolTest(unittest.TestCase):
         self.assertTrue(blocked["blocked"])
         self.call("sync")
         self.assertEqual(self.call("insights", pending=True)["total"], 1)
-        self.call("annotate", fail=True, **target, note=note)
+        self.call("annotate", fail=True, **target, note={"review": note["review"]})
         self.assertEqual(self.call("insights", deep=True)["remaining"], 1)
         self.assertTrue(path.is_file())
 

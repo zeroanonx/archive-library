@@ -295,7 +295,9 @@ class ManagementTest(unittest.TestCase):
         self.act("sync")
         selected = self.rows()[0]
         for kind in host_tasks.TASKS:
-            self.act("host_begin", kind=kind, rows=[selected])
+            self.act(
+                "host_begin", kind=kind, rows=[selected], question="上次如何安排活动？"
+            )
             data = host_tasks.read(self.path, kind)
             self.assertEqual(
                 data["prompt"].splitlines()[0],
@@ -419,21 +421,279 @@ class ManagementTest(unittest.TestCase):
                 "confidence": 80,
             },
         }
-        self.act("annotate", id=item["id"], signature=item["signature"], note=note)
+        target = {"id": item["id"], "signature": item["signature"]}
+        with self.assertRaisesRegex(ValueError, "分开提交"):
+            self.act("annotate", **target, note=note, full=True)
+        self.act("annotate", **target, note={"review": note.pop("review")})
+        self.assertEqual(review_queue.status(self.db, "knowledge")["pending"], 2)
+        self.assertEqual(insights.ai_queue(self.db)["pending"], 2)
+        self.act("annotate", **target, note=note)
         self.assertEqual(review_queue.status(self.db)["pending"], 1)
         self.assertNotEqual(review_queue.host_task(self.db)["id"], item["id"])
 
-    def test_protect_previous_and_full_review(self):
+    def test_independent_analysis_tickets(self):
+        self.seed_review_queue()
+        self.db.rollback()
+        scopes = {}
+        for kind in ("cleanup", "knowledge"):
+            self.act("host_begin", kind=kind)
+            task = host_tasks.read(self.path, kind)
+            self.assertIn(
+                f'archive_insights(deep=true,ticket="{task["ticket"]}")', task["prompt"]
+            )
+            self.assertEqual("note.review" in task["prompt"], kind == "cleanup")
+            self.assertEqual("summary" in task["prompt"], kind == "knowledge")
+            self.assertEqual("factsTitle" in task["prompt"], kind == "knowledge")
+            scopes[kind] = {"kind": kind, "ticket": task["ticket"]}
+            self.act("feedback", state="running", report="开始", **scopes[kind])
+        item = host_tasks.selected(self.db, self.path, scopes["knowledge"]["ticket"])
+        row = {k: item[k] for k in ("id", "signature")}
+        ai, cleanup = self.db.execute(
+            "SELECT ai,cleanup FROM insights WHERE ai IS NOT NULL"
+        ).fetchone()
+        review = json.loads(cleanup)
+        review.pop("engine")
+        review.update(reason="清理专属理由", flags=["清理线索"])
+        with self.assertRaises(ValueError):
+            self.act("annotate", **row, **scopes["cleanup"], note=json.loads(ai))
+        with self.assertRaises(ValueError):
+            self.act("annotate", **row, **scopes["knowledge"], note={"review": review})
+        self.act("annotate", **row, **scopes["knowledge"], note=json.loads(ai))
+        self.assertEqual(
+            host_tasks.selected(self.db, self.path, scopes["knowledge"]["ticket"])[
+                "remaining"
+            ],
+            0,
+        )
+        self.assertEqual(
+            host_tasks.selected(self.db, self.path, scopes["cleanup"]["ticket"])["id"],
+            row["id"],
+        )
+        jobs = {
+            j["kind"]: j["done"] for j in host_tasks.jobs(self.db, self.path)["rows"]
+        }
+        self.assertEqual(jobs, {"cleanup": 1, "knowledge": 2})
+        self.act("feedback", state="done", report="完成", **scopes["knowledge"])
+        with self.assertRaises(ValueError):
+            self.act("feedback", state="done", report="完成", **scopes["cleanup"])
+        self.act("annotate", **row, **scopes["cleanup"], note={"review": review})
+        self.act("feedback", state="done", report="完成", **scopes["cleanup"])
+        self.assertEqual(insights.report(self.db, {"q": "清理专属理由"})["total"], 0)
+        self.assertNotIn("清理线索", str(insights.report(self.db, {})))
+        self.assertIn(
+            "清理专属理由", str(viewer.query(self.db, "/cleanup", {}, "test"))
+        )
+
+    def test_scoped_retry_and_protection(self):
         self.seed_review_queue()
         self.db.rollback()
         uid, signature, ai = self.db.execute(
             "SELECT id,signature,ai FROM insights WHERE ai IS NOT NULL"
         ).fetchone()
+        row = {"id": uid, "signature": signature}
+        for value in ("mistake", "never", "clear"):
+            self.act("cleanup_choice", value=value, **row)
+            for show in (False, True):
+                result = viewer.query(
+                    self.db, "/cleanup", {"all": "1" if show else "0"}, "test"
+                )
+                self.assertEqual(result["total"], int(show or value == "clear"))
+                self.db.rollback()
+        with self.db:
+            self.db.execute(
+                "UPDATE tasks SET archived='2026-12-01', project='活动' WHERE id=?",
+                (uid,),
+            )
+        for scope in (
+            {},
+            {"id": uid, "signature": "stale"},
+            {"project": "未知"},
+            {"start": "2026-12-02", "end": "2026-12-01"},
+        ):
+            with self.assertRaises(ValueError):
+                self.act("host_begin", kind="knowledge", full=True, scope=scope)
+        self.act(
+            "host_begin",
+            kind="knowledge",
+            full=True,
+            scope={"project": "活动", "start": "2026-12-01", "end": "2026-12-01"},
+        )
+        task = host_tasks.read(self.path, "knowledge")
+        self.assertEqual(task["rows"], [row])
+        scope = {"kind": "knowledge", "ticket": task["ticket"]}
+        self.act("feedback", state="running", report="开始", **scope)
+        with self.assertRaises(ValueError):
+            self.act(
+                "feedback",
+                state="running",
+                report="失败",
+                failedRow={**row, "signature": "wrong"},
+                **scope,
+            )
+        self.act("feedback", state="running", report="失败", failedRow=row, **scope)
+        self.assertEqual(
+            host_tasks.selected(self.db, self.path, task["ticket"])["remaining"], 0
+        )
+        with self.assertRaises(ValueError):
+            self.act("feedback", state="done", report="完成", **scope)
+        self.act("feedback", state="failed", report="失败", **scope)
+        view = host_tasks.jobs(self.db, self.path)["rows"][0]
+        self.assertEqual(
+            (view["failedCount"], view["remaining"], view["done"]), (1, 0, 0)
+        )
+        self.act("job_control", kind="knowledge", mode="retry", expires=task["expires"])
+        new = host_tasks.read(self.path, "knowledge")
+        self.assertNotEqual(new["ticket"], task["ticket"])
+        self.assertEqual(new["rows"], [row])
+        scope["ticket"] = new["ticket"]
+        self.act("feedback", state="running", report="开始", **scope)
+        self.act(
+            "annotate", note={**json.loads(ai), "aiTitle": "活动准备"}, **row, **scope
+        )
+        self.act("feedback", state="done", report="完成", **scope)
+        self.assertEqual(host_tasks.jobs(self.db, self.path)["rows"][0]["processed"], 1)
+        self.assertEqual(review_queue.status(self.db, "knowledge")["pending"], 1)
+        self.assertEqual(collection.sessions(self.db, {"q": "活动准备"})[0]["id"], uid)
+
+    def test_incremental_failure_isolation(self):
+        self.seed_review_queue()
+        with self.db:
+            self.db.execute("UPDATE insights SET cleanup=NULL")
+        self.act("host_begin", kind="cleanup")
+        task = host_tasks.read(self.path, "cleanup")
+        scope = {"ticket": task["ticket"], "kind": "cleanup"}
+        self.act("feedback", state="running", report="开始", **scope)
+        item = host_tasks.selected(self.db, self.path, task["ticket"])
+        row = {k: item[k] for k in ("id", "signature")}
+        self.act("feedback", state="running", report="失败", failedRow=row, **scope)
+        second = host_tasks.selected(self.db, self.path, task["ticket"])
+        self.assertNotEqual(second["id"], item["id"])
+        note = {
+            "review": {
+                "decision": "保留",
+                "confidence": 95,
+                "reason": "重要",
+                "flags": [],
+            }
+        }
+        self.act(
+            "annotate",
+            note=note,
+            id=second["id"],
+            signature=second["signature"],
+            **scope,
+        )
+        self.act("feedback", state="failed", report="部分失败", **scope)
+        self.act("job_control", kind="cleanup", mode="retry", expires=task["expires"])
+        new = host_tasks.read(self.path, "cleanup")
+        self.assertFalse(new["full"])
+        self.assertEqual(new["rows"], [row])
+        scope["ticket"] = new["ticket"]
+        self.act("feedback", state="running", report="开始", **scope)
+        self.act("annotate", note=note, **row, **scope)
+        self.act("feedback", state="done", report="完成", **scope)
+        self.assertEqual(review_queue.status(self.db, "cleanup")["pending"], 0)
+
+    def test_legacy_analysis_migration(self):
+        self.seed_review_queue()
+        self.db.rollback()
+        with self.db:
+            self.db.execute(
+                "UPDATE insights SET ai=json_set(ai,'$.review',json(cleanup)) WHERE ai IS NOT NULL"
+            )
+            self.db.execute("ALTER TABLE insights DROP COLUMN cleanup")
+        snapshot = manage.backup(self.db, self.home)
+        for _ in range(2):
+            for kind in ("cleanup", "knowledge"):
+                self.assertEqual(review_queue.status(self.db, kind)["pending"], 1)
+            self.assertNotIn(
+                "review", insights.report(self.db, {"category": "技术调研"})["rows"][0]
+            )
+            insights.schema(self.db)
+        ai, cleanup = self.db.execute(
+            "SELECT ai,cleanup FROM insights WHERE ai IS NOT NULL"
+        ).fetchone()
+        self.assertNotIn("review", json.loads(ai))
+        self.assertEqual(json.loads(cleanup)["reason"], "缺少结论")
+        with self.db:
+            self.db.execute("UPDATE insights SET ai=NULL,cleanup=NULL")
+        self.act("restore", name=snapshot, confirm="恢复")
+        restored = self.db.execute(
+            "SELECT ai,cleanup FROM insights WHERE ai IS NOT NULL"
+        ).fetchone()
+        self.assertEqual(tuple(restored), (ai, cleanup))
+
+    def test_full_review_counts_locked_versions_not_incremental_queue(self):
+        self.seed_review_queue()
+        self.db.rollback()
+        incremental = review_queue.status(self.db)
+
+        def check_progress(kind, done):
+            view = host_tasks.public_task(self.db, self.path, kind)
+            jobs = host_tasks.jobs(self.db, self.path)["rows"]
+            for item in (view, next(r for r in jobs if r["kind"] == kind)):
+                self.assertTrue(item["full"])
+                self.assertEqual((item["done"], item["total"]), (done, 2))
+                self.assertEqual(item["tokens"], (2 - done) * incremental["tokens"])
+                self.assertNotIn("rows", item)
+
+        for kind in ("cleanup", "knowledge"):
+            self.act("host_begin", kind=kind, full=True)
+            task = host_tasks.read(self.path, kind)
+            scope = {"kind": kind, "ticket": task["ticket"], "report": "进度"}
+            check_progress(kind, 0)
+            self.act("feedback", state="running", **scope)
+            check_progress(kind, 0)
+            ai, cleanup = self.db.execute(
+                "SELECT ai,cleanup FROM insights WHERE ai IS NOT NULL"
+            ).fetchone()
+            note = json.loads(ai)
+            note["review"] = json.loads(cleanup)
+            note["review"].pop("engine")
+            note["summary"] = "仅知识任务更新"
+            note["review"]["reason"] = "仅清理任务更新"
+            for index, row in enumerate(task["rows"]):
+                self.act("annotate", kind=kind, ticket=task["ticket"], note=note, **row)
+                check_progress(kind, index + 1)
+                if not index:
+                    self.act("feedback", state="paused", **scope)
+                    check_progress(kind, 1)
+                    self.act(
+                        "job_control", kind=kind, mode="resume", expires=task["expires"]
+                    )
+                    check_progress(kind, 1)
+                    self.act("feedback", state="running", **scope)
+            self.act("feedback", state="done", **scope)
+            check_progress(kind, 2)
+            self.assertEqual(
+                review_queue.status(self.db, "knowledge")["pending"],
+                int(kind == "cleanup"),
+            )
+            for ai, cleanup in self.db.execute("SELECT ai,cleanup FROM insights"):
+                self.assertEqual(json.loads(cleanup)["reason"], "仅清理任务更新")
+                if ai:
+                    self.assertEqual(
+                        json.loads(ai)["summary"],
+                        "项目核查" if kind == "cleanup" else "仅知识任务更新",
+                    )
+                    self.assertNotIn("review", json.loads(ai))
+
+    def test_protect_previous_and_full_review(self):
+        self.seed_review_queue()
+        self.db.rollback()
+        uid, signature, ai, cleanup = self.db.execute(
+            "SELECT id,signature,ai,cleanup FROM insights WHERE ai IS NOT NULL"
+        ).fetchone()
         note = json.loads(ai)
+        note["review"] = json.loads(cleanup)
         note["summary"] = "重新整理"
         note["review"].pop("engine")
         args = {"id": uid, "signature": signature, "note": note}
-        self.assertTrue(self.act("annotate", **args)["skipped"])
+        self.assertTrue(
+            self.act(
+                "annotate", id=uid, signature=signature, note={"review": note["review"]}
+            )["skipped"]
+        )
         self.assertEqual(
             insights.report(self.db, {"category": "技术调研"})["rows"][0]["summary"],
             "项目核查",
@@ -461,7 +721,7 @@ class ManagementTest(unittest.TestCase):
         self.act("feedback", state="done", report="完成", **scope)
         self.assertEqual(
             insights.report(self.db, {"category": "技术调研"})["rows"][0]["summary"],
-            "重新整理",
+            "项目核查",
         )
         self.assertEqual(insights.report(self.db, {"category": "调研"})["total"], 0)
         self.assertEqual(
@@ -544,7 +804,7 @@ class ManagementTest(unittest.TestCase):
         self.assertEqual(data["total"], 2)
         for r in data["rows"]:
             self.assertEqual(r["category"], "待 AI 分类")
-            self.assertEqual(r["flags"], [])
+            self.assertNotIn("flags", r)
             self.assertEqual(r["facts"], [])
         self.assertFalse(viewer.query(self.db, "/cleanup", {}, "test")["rows"])
         self.db.rollback()

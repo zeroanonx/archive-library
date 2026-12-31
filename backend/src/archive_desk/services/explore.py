@@ -91,10 +91,11 @@ def search(db, args):
         for uid, value in db.execute(
             """SELECT DISTINCT b.id,b.value FROM search_fields a JOIN search_fields b USING(field,value)
         JOIN tasks t ON t.id=a.id AND t.signature=a.signature JOIN tasks u ON u.id=b.id AND u.signature=b.signature
-        WHERE a.id=? AND a.field IN ('文件','工单','标签','接口','提交') AND b.id!=a.id""",
+        WHERE a.id=? AND a.field IN ('文件','工单','标签','接口','提交','关键词','要点主题') AND b.id!=a.id""",
             (anchor,),
         ):
-            shared[uid].append(value)
+            if value not in shared[uid]:
+                shared[uid].append(value)
         eligible = {uid: r for uid, r in eligible.items() if uid in shared}
     for uid, r in eligible.items():
         fields[uid]["标题"] = [(v, None) for v in (r["title"], r["alias"]) if v]
@@ -103,16 +104,39 @@ def search(db, args):
         ]
     if indexed:
         sql = """SELECT id,field,value,line FROM search_fields JOIN tasks USING(id,signature)
-                WHERE field IN ('分类','标签','摘要')"""
+                WHERE field IN ('分类','标签','摘要','标题')"""
         params = ()
         if q or scope:
-            sql += " OR (field=? OR ?='') AND (line IS NULL OR instr(lower(value),lower(?)))"
+            sql += " OR (field=? OR ?='') AND (line IS NULL OR field='知识' OR instr(lower(value),lower(?)))"
             params = (scope, scope, q)
         for uid, label, value, line in db.execute(sql, params):
             if uid in eligible:
+                if label == "标题":
+                    eligible[uid]["aiTitle"] = value
                 fields[uid][label].append((value, line))
     status = args.get("status")
     kind = args.get("kind")
+    # 独立条目没有会话时间、来源等属性，不得绕过这些筛选。
+    standalone = []
+    show_cards = not (
+        scope
+        and scope != "知识"
+        or any(
+            args.get(k)
+            for k in (
+                "source",
+                "start",
+                "end",
+                "branch",
+                "project",
+                "category",
+                "tag",
+                "pinned",
+                "starred",
+                "related",
+            )
+        )
+    )
     linked = set()
     for card in catalog.cards(db, kind):
         if (
@@ -122,12 +146,24 @@ def search(db, args):
             and card["status"] == "已停用"
         ):
             continue
+        if (
+            show_cards
+            and not card["ids"]
+            and (q or kind or status or scope == "知识")
+            and (
+                q.casefold()
+                in " ".join(
+                    [card["title"], card["kind"], card["body"], *card["aliases"]]
+                ).casefold()
+            )
+        ):
+            standalone.append(card)
         for uid in card["ids"]:
             if uid in eligible:
                 linked.add(uid)
-                fields[uid][card["kind"]].append(
-                    (card["title"] + " " + card["body"], None)
-                )
+                # 自定义条目名可能与摘要、分类等索引字段重名，类型筛选仍用原值。
+                field = "图片文字" if card["kind"] == "图片文字" else "知识"
+                fields[uid][field].append((card["title"] + " " + card["body"], None))
     if status or kind:
         eligible = {uid: r for uid, r in eligible.items() if uid in linked}
     role = next((k for k, v in catalog.ROLES.items() if v == scope), "")
@@ -241,6 +277,8 @@ def search(db, args):
     limit = max(1, min(100, int(args.get("limit", 20))))
     return {
         "total": len(hits),
+        "cards": standalone[skip : skip + limit],
+        "cardTotal": len(standalone),
         "rows": hits[skip : skip + limit],
         "indexed": bool(indexed),
     }

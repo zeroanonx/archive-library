@@ -59,6 +59,111 @@ class ExploreTest(unittest.TestCase):
         self.assertTrue(self.find(q="支付失败", vector=True))
         self.assertEqual(catalog.facets(self.db)["indexed"], 3)
 
+    def test_domain_notes(self):
+        note = {
+            "summary": "活动复盘",
+            "category": "社群运营",
+            "keywords": [],
+            "tags": [],
+            "files": [],
+            "conclusion": "",
+            "facts": [{"kind": "报名渠道", "text": "群内报名", "line": 1}],
+        }
+        for title in ("   ", 123):
+            with self.assertRaises(ValueError):
+                insights.save(
+                    self.db, {**self.rows[0], "note": {**note, "factsTitle": title}}
+                )
+        insights.save(self.db, {**self.rows[0], "note": note})
+        self.assertNotIn(
+            "factsTitle", insights.report(self.db, {"facts": True})["rows"][0]
+        )
+        insights.save(
+            self.db,
+            {**self.rows[0], "full": True, "note": {**note, "factsTitle": "春季招募"}},
+        )
+        self.assertEqual(self.find(q="春季招募", field="知识")[0]["id"], "demo:0")
+        self.assertEqual(self.find(q="报名渠道", field="知识")[0]["line"], 1)
+        self.assertEqual(insights.report(self.db, {"q": "春季招募"})["total"], 1)
+        insights.save(
+            self.db, {**self.rows[0], "full": True, "note": {**note, "facts": []}}
+        )
+        self.assertFalse(self.find(q="报名渠道", field="知识"))
+        self.assertFalse(self.find(q="春季招募", field="知识"))
+        self.assertTrue(self.find(q="/api/pay", field="接口"))
+
+    def test_knowledge_content_search(self):
+        self.db.execute("INSERT INTO labels(id,alias) VALUES('demo:0','春季招募')")
+        self.db.execute(
+            "INSERT INTO archive_options VALUES('project:/repo/0','会员活动')"
+        )
+        for q in ("summary", "files", "category"):
+            self.assertEqual(insights.report(self.db, {"q": q})["total"], 0)
+        for q in ("春季招募", "会员活动"):
+            self.assertEqual(insights.report(self.db, {"q": q})["total"], 1)
+        for i in range(2):
+            note = {
+                "aiTitle": "采访安排",
+                "summary": "复盘",
+                "category": "活动",
+                "files": [],
+                "tags": [],
+                "keywords": [],
+                "conclusion": "",
+                "facts": [
+                    {"kind": "分工", "group": "人员安排", "text": "轮班", "line": 1}
+                ],
+            }
+            insights.save(self.db, {"id": f"demo:{i}", "signature": "a", "note": note})
+        self.assertEqual(insights.report(self.db, {"q": "人员安排"})["total"], 2)
+        self.assertEqual(self.find(q="采访安排")[0]["aiTitle"], "采访安排")
+        self.assertIn("人员安排", self.find(related="demo:0")[0]["shared"])
+        catalog.save(
+            self.db,
+            {
+                "card": {
+                    "kind": "长期记忆",
+                    "title": "采访偏好",
+                    "status": "当前有效",
+                    "body": "上午",
+                    "ids": [],
+                    "paths": [],
+                    "aliases": [],
+                }
+            },
+        )
+        self.assertEqual(explore.search(self.db, {"q": "采访偏好"})["cardTotal"], 1)
+        self.assertEqual(
+            explore.search(self.db, {"q": "采访偏好", "project": "/repo/0"})[
+                "cardTotal"
+            ],
+            0,
+        )
+
+    def test_memory_timeline(self):
+        refs = [{**self.rows[0], "line": n} for n in [2, 1]]
+        card = {
+            "kind": "长期记忆",
+            "title": "发布偏好",
+            "status": "当前有效",
+            "body": "上午",
+            "ids": ["demo:0"],
+            "paths": [],
+            "aliases": [],
+            "evidence": refs,
+        }
+        with self.assertRaises(ValueError):
+            catalog.save(
+                self.db, {"card": {**card, "evidence": [{**refs[0], "line": 99}]}}
+            )
+        catalog.save(self.db, {"card": card})
+        stored = catalog.cards(self.db)[0]
+        self.assertEqual([r["line"] for r in catalog.timeline(self.db, stored)], [1, 2])
+        self.db.execute("UPDATE tasks SET signature='new' WHERE id='demo:0'")
+        self.assertTrue(all(r["stale"] for r in catalog.timeline(self.db, stored)))
+        catalog.save(self.db, {"card": {**stored, "status": "已停用"}})
+        self.assertFalse(self.find(kind="长期记忆"))
+
     def test_group_preserves_sources(self):
         hits = self.find(q="支付", field="提问", group=True)
         self.assertEqual(len(hits), 1)

@@ -34,6 +34,9 @@ export default function Diagnostics() {
   });
   return (
     <>
+      <div className="hub-card">
+        <HostTask kind="audit" />
+      </div>
       <p className="text-muted">
         默认增量检查，复用已检查版本的结果。来源状态和本地图片路径会重新核实。
       </p>

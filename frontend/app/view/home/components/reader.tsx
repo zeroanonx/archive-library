@@ -5,10 +5,8 @@ import { Highlight } from "@/components/ui/highlight";
 import { ToggleGroup, Collapsible } from "radix-ui";
 import {
   CalendarDays,
-  Folder,
   GitBranch,
   ChevronDown,
-  Terminal,
   UserRound,
   FileDiff,
   ArrowDown,
@@ -97,11 +95,13 @@ export function Reader(props: {
       <header className="border-b border-line px-5 lg:px-9 pt-5 lg:pt-5">
         <Collapsible.Root>
           <Collapsible.Trigger className="flex items-center gap-2 text-xs text-muted max-w-full hover:text-accent group">
-            <Terminal size={15} className="text-accent" />
-            <span>{clientName}</span>
-            <span className="text-neutral-300">/</span>
-            <Folder size={14} />
-            <ProjectLabel path={session.project} library={props} />
+            <span className="shrink-0 max-w-[35%] truncate">{clientName}</span>
+            <span aria-hidden>/</span>
+            <ProjectLabel
+              layout="inline"
+              path={session.project}
+              library={props}
+            />
             <ChevronDown
               size={14}
               className="group-data-[state=open]:rotate-180"
@@ -120,7 +120,11 @@ export function Reader(props: {
           className="mt-3 text-[18px] lg:text-[20px] font-semibold tracking-tight line-clamp-2 break-all leading-snug"
         >
           <Highlight
-            text={session.alias || sessionTitle(session.title)}
+            text={
+              session.alias ||
+              session.aiTitle ||
+              sessionTitle(session.title, !keyword)
+            }
             keyword={keyword}
           />
         </h1>
@@ -156,17 +160,22 @@ export function Reader(props: {
               { key: "all", text: "全部记录", Icon: Layers },
               { key: "chat", text: "对话", Icon: MessagesSquare },
               { key: "patch", text: "代码补丁", Icon: FileDiff },
-            ].map(({ key, text, Icon }) => (
-              <ToggleGroup.Item
-                key={key}
-                value={key}
-                data-mode={key}
-                className="tab"
-              >
-                <Icon size={15} />
-                {text}
-              </ToggleGroup.Item>
-            ))}
+            ]
+              .filter(
+                ({ key }) =>
+                  key === "all" || data?.some((m) => m.role === "patch_attempt")
+              )
+              .map(({ key, text, Icon }) => (
+                <ToggleGroup.Item
+                  key={key}
+                  value={key}
+                  data-mode={key}
+                  className="tab"
+                >
+                  <Icon size={15} />
+                  {text}
+                </ToggleGroup.Item>
+              ))}
           </ToggleGroup.Root>
           {hits.length > 0 && (
             <button

@@ -23,6 +23,13 @@ def labels(db):
 def sessions(db, params):
     prefix = "bin_" if params.get("trash") == "1" else ""
     names = project_names.read(db)
+    indexed = catalog.exists(db, "insights")
+    title = "json_extract(i.ai,'$.aiTitle')" if indexed else "NULL"
+    join = (
+        "LEFT JOIN insights i ON i.id=t.id AND i.signature=t.signature"
+        if indexed
+        else ""
+    )
     project = params.get("project")
     paths = catalog.project_scope(db, project)
     filters = {"q": params.get("q", ""), "project": project}
@@ -34,7 +41,7 @@ def sessions(db, params):
     # Return one bounded context excerpt per hit. instr treats % and _ literally.
     rows = db.execute(
         f"""
-        SELECT t.id,substr(t.title,1,160) title,t.project,t.archived,t.branch,t.signature,
+        SELECT t.id,{title} aiTitle,substr(t.title,1,160) title,t.project,t.archived,t.branch,t.signature,
                l.alias,coalesce(l.starred,0) starred,coalesce(l.pinned,0) pinned,
                CASE WHEN :q!='' THEN coalesce((
                     SELECT substr(body,max(1,instr(lower(body),lower(:q))-32),length(:q)+84)
@@ -43,9 +50,9 @@ def sessions(db, params):
                     CASE WHEN instr(lower(t.title),lower(:q)) THEN
                     substr(t.title,max(1,instr(lower(t.title),lower(:q))-32),length(:q)+84) END)
                 END snippet
-        FROM {prefix}tasks t {labels(db)}
+        FROM {prefix}tasks t {labels(db)} {join}
         WHERE {condition}
-        AND (:q='' OR instr(lower(l.alias),lower(:q)) OR snippet IS NOT NULL)
+        AND (:q='' OR instr(lower(l.alias),lower(:q)) OR instr(lower({title}),lower(:q)) OR snippet IS NOT NULL)
         ORDER BY pinned DESC,t.archived DESC,t.id
     """,
         filters,
@@ -68,22 +75,43 @@ def review(db, rows, params):
     signals = {}
     reviews = {}
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='insights'").fetchone():
-        for uid, ai in db.execute(
-            """SELECT i.id,i.ai FROM insights i JOIN tasks t ON t.id=i.id AND t.signature=i.signature"""
+        for uid, cleanup in db.execute(
+            f"""SELECT i.id,{insights.cleanup_column(db)} FROM insights i JOIN tasks t ON t.id=i.id AND t.signature=i.signature"""
         ):
             signals[uid] = []
-            review = json.loads(ai).get("review") if ai else None
+            review = json.loads(cleanup) if cleanup else None
             if review:
                 reviews[uid] = review
                 if review["decision"] != "保留":
                     signals[uid] = review["flags"] or [review["decision"]]
     if smart and not params.get("compact") and not signals and rows:
         raise ValueError("请先更新摘要索引")
+    choices = {}
+    if catalog.exists(db, "cleanup_choices"):
+        choices = dict(
+            db.execute("""SELECT c.id,c.choice FROM cleanup_choices c JOIN tasks t ON c.id=t.id
+                             WHERE c.choice='never' OR c.signature=t.signature""")
+        )
+    if params.get("compact") and params.get("allResults"):
+        items = [
+            {
+                **r,
+                "title": insights.redact(r["title"] or ""),
+                "choice": choices.get(r["id"]),
+                "flags": reviews.get(r["id"], {}).get("flags", []),
+                "review": reviews.get(r["id"]),
+            }
+            for r in rows
+            if r["id"] in reviews or r["id"] in choices
+        ]
+        return {"total": len(items), "rows": items}
     if smart:
         rows = [
             r
             for r in rows
-            if signals.get(r["id"]) and not (r["starred"] or r["pinned"] or r["alias"])
+            if r["id"] not in choices
+            and signals.get(r["id"])
+            and not (r["starred"] or r["pinned"] or r["alias"])
         ]
         total = len(rows)
         if params.get("compact"):
@@ -106,7 +134,7 @@ def review(db, rows, params):
             return {"total": len(items), "rows": items}
     for item in rows if short else rows[skip : skip + limit]:
         marked = item["starred"] or item["pinned"] or item["alias"]
-        if short and marked:
+        if short and (marked or item["id"] in choices):
             continue
         stats = db.execute(
             """SELECT count(*) messages,count(CASE WHEN role='user' THEN 1 END) questions,
@@ -151,6 +179,10 @@ def review(db, rows, params):
         if item["id"] in reviews:
             item["review"] = reviews[item["id"]]
             reason = item["review"]["reason"]
+        if item["id"] in choices:
+            item["choice"] = choices[item["id"]]
+            item["flags"] = []
+            reason = "用户已保护，请勿建议清理"
         for sample in item["samples"]:
             sample["excerpt"] = insights.redact(sample["excerpt"])
         item["title"] = insights.redact(item["title"] or "")

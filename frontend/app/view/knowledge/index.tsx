@@ -22,9 +22,8 @@ export default function Knowledge() {
   const [draft, setDraft] = useState("");
   const modes: Record<string, string> = {
     pending: "待提炼",
-    facts: "项目知识",
+    facts: "会话要点",
     week: "近七天",
-    repeat: "重复提问",
   };
   const [category, setCategory] = useState("");
   /** @function 分类与已提交的搜索条件组合，在服务端分页前精确匹配
@@ -40,6 +39,21 @@ export default function Knowledge() {
   const dashboard = useDashboard().data;
   const index = useAction();
   const policy = useAction();
+  const extraction = useAction();
+  /** @function 锁定单条版本或明确指定的项目与归档日期，不沿用列表筛选
+   * @param scope 单条版本或非空范围条件
+   */
+  function extract(scope: Record<string, string>) {
+    extraction.mutate(
+      { action: "host_begin", kind: "knowledge", full: true, scope },
+      {
+        onSuccess: () =>
+          document
+            .getElementById("knowledge-task")
+            ?.scrollIntoView({ block: "start" }),
+      }
+    );
+  }
   const library = useQuery({
     queryKey: ["library"],
     queryFn: ({ signal }) => read("library", {}, signal),
@@ -58,7 +72,6 @@ export default function Knowledge() {
           weekly: mode === "week" ? "1" : "0",
           pending: mode === "pending" ? "1" : "0",
           facts: mode === "facts" ? "1" : "0",
-          flag: mode === "repeat" ? "重复提问" : "",
         },
         signal
       ),
@@ -84,7 +97,63 @@ export default function Knowledge() {
       {dashboard?.indexed === 0 && (
         <p className="hub-card">请先同步会话或点击「更新索引」生成摘录。</p>
       )}
-      <AnalysisPanel kind="knowledge" />
+      <div id="knowledge-task">
+        <AnalysisPanel kind="knowledge" />
+      </div>
+      <details className="hub-card">
+        <summary>按项目或日期重新提炼</summary>
+        <p className="text-muted">
+          只处理以下范围内的会话，日期包含首尾。发送指令后将替换范围内的 AI
+          知识，保留人工名称和分类。
+        </p>
+        <form
+          className="hub-row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const scope: Record<string, string> = {};
+            new FormData(e.currentTarget).forEach((v, k) => {
+              if (typeof v === "string" && v) scope[k] = v;
+            });
+            if (!Object.keys(scope).length) {
+              e.currentTarget.querySelector("select")?.focus();
+              return;
+            }
+            extract(scope);
+          }}
+        >
+          <select
+            aria-label="提炼项目"
+            name="project"
+            className="field min-w-0 max-w-full flex-1"
+          >
+            <option value="">全部项目</option>
+            {library.data?.projects
+              .filter((p) => p.path)
+              .map((p) => (
+                <option key={p.path} value={p.path}>
+                  {[
+                    library.data?.chineseNames?.[p.path],
+                    library.data?.names?.[p.path],
+                    p.path,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </option>
+              ))}
+          </select>
+          <label>
+            从 <input type="date" name="start" className="field" />
+          </label>
+          <label>
+            至 <input type="date" name="end" className="field" />
+          </label>
+          <button className="act" disabled={extraction.isPending}>
+            生成范围指令
+          </button>
+        </form>
+        <p className="text-xs text-muted">至少选择一个项目或日期。</p>
+      </details>
+      {extraction.error && <p role="alert">{extraction.error.message}</p>}
       {mode === "week" && <HostTask kind="weekly" />}
       {dashboard && (
         <details className="hub-card">
@@ -94,7 +163,7 @@ export default function Knowledge() {
           </summary>
           <p className="text-muted">
             开启后，用已加载 Archive Desk 技能的 AI 执行同步时，允许当前 AI
-            读取尚未提炼的历史会话并写入摘要、标签和项目知识。可能消耗模型额度。网页和定时同步仅在本机摘录。
+            读取尚未提炼的历史会话并写入摘要、标签和会话要点。可能消耗模型额度。网页和定时同步仅在本机摘录。
           </p>
           <fieldset disabled={policy.isPending}>
             <Toggle
@@ -202,16 +271,19 @@ export default function Knowledge() {
                   {r.source} · {r.archived?.slice(0, 10)}
                 </span>
                 <span className="ml-auto">{r.ai ? "AI 提炼" : "本地摘录"}</span>
+                <button
+                  disabled={extraction.isPending}
+                  className="text-accent underline"
+                  onClick={() => extract({ id: r.id, signature: r.signature })}
+                >
+                  {r.ai ? "重新提炼此条" : "提炼此条"}
+                </button>
                 <Source id={r.id} />
               </div>
-              <h2>{sessionTitle(r.title)}</h2>
+              <h2 title={r.title || ""}>
+                {r.alias || r.aiTitle || sessionTitle(r.title)}
+              </h2>
               <p>{r.summary || "暂无提问"}</p>
-              {r.review && (
-                <p className="text-muted">
-                  {r.review.engine} · {r.review.decision} · 置信度{" "}
-                  {r.review.confidence}%　{r.review.reason}
-                </p>
-              )}
               <div className="hub-row">
                 <button
                   type="button"
@@ -221,17 +293,14 @@ export default function Knowledge() {
                 >
                   {r.category}
                 </button>
-                {[...new Set([...r.tags, ...r.flags])]
+                {r.tags
                   .filter((t) => t !== r.category)
                   .map((t) => (
                     <a
                       className="hub-pill"
                       key={t}
                       href={
-                        "/workspace/explore?" +
-                        new URLSearchParams(
-                          r.tags.includes(t) ? { tag: t } : { q: t }
-                        )
+                        "/workspace/explore?" + new URLSearchParams({ tag: t })
                       }
                     >
                       {t}
@@ -249,15 +318,30 @@ export default function Knowledge() {
               )}
               {!!r.facts.length && (
                 <details open={mode === "facts"}>
-                  <summary>规则与决策线索 · {r.facts.length}</summary>
-                  {r.facts.map((f, i) => (
-                    <p key={i} className="mt-2">
-                      <b>
-                        {f.kind} · L{f.line}{" "}
-                      </b>
-                      {f.text}
-                    </p>
-                  ))}
+                  <summary>
+                    {r.factsTitle || r.category} · {r.facts.length}
+                  </summary>
+                  {Array.from(new Set(r.facts.map((f) => f.group))).map(
+                    (group) => (
+                      <div key={group ? "group:" + group : "ungrouped"}>
+                        {group && <h3 className="mt-3 font-medium">{group}</h3>}
+                        {r.facts
+                          .filter((f) => f.group === group)
+                          .map((f, i) => (
+                            <p key={i} className="mt-2">
+                              <b>{f.kind}</b> {f.text}{" "}
+                              <span className="text-xs whitespace-nowrap">
+                                <Source
+                                  id={r.id}
+                                  line={f.line}
+                                  label={`第 ${f.line} 行`}
+                                />
+                              </span>
+                            </p>
+                          ))}
+                      </div>
+                    )
+                  )}
                 </details>
               )}
             </div>
