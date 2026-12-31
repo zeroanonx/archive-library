@@ -252,7 +252,8 @@ def main():
 
 def scheduled():
     """Windows tasks restore the configured Codex directory before syncing."""
-    if desktop.WINDOWS:
+    # Help must work even before setup or after the schedule is removed.
+    if desktop.WINDOWS and sys.argv[1:] == ["sync"]:
         sys.stderr = (desk.SUPPORT / "sync.err").open("a", encoding="utf-8")
         desk.ROOT = Path(plistlib.loads(desk.AGENT.read_bytes())["root"])
         desk.ARCHIVE = desk.ROOT / "archived_sessions"

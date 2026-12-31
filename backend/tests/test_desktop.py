@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "backend/bin"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from archive_desk.cli import commands
 from archive_desk.core import desk
 from archive_desk.infrastructure import desktop
 from archive_desk.services import manage
@@ -126,6 +127,17 @@ class DesktopTest(unittest.TestCase):
             timeout=10,
         )
         self.assertIn("sync", result)
+
+    @patch.object(desktop, "WINDOWS", True)
+    def test_worker_help_without_setup(self):
+        with (
+            patch.object(desk, "SUPPORT", self.home / "missing"),
+            patch.object(sys, "argv", ["sync.py", "--help"]),
+            patch.object(commands, "main") as main,
+        ):
+            commands.scheduled()
+            main.assert_called_once_with()
+            self.assertFalse((self.home / "missing").exists())
 
     @patch.object(desktop, "WINDOWS", True)
     def test_windows_lock(self):
