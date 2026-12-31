@@ -16,7 +16,7 @@ const states: Record<string, string> = {
   failed: "未完成",
 };
 /** @function 跟踪未过期的交接任务，离开页面停止轮询
- * @return 复核进度、恢复指令和最近报告
+ * @return 任务状态、执行进度和恢复指令
  */
 export default function Jobs() {
   const job = useAction();
@@ -27,8 +27,8 @@ export default function Jobs() {
     refetchOnWindowFocus: "always",
   });
   const list = useFilteredList(query.data?.rows || [], {
-    placeholder: "搜索任务或报告",
-    text: (r) => [labels[r.kind as keyof typeof labels], r.report],
+    placeholder: "搜索任务名称",
+    text: (r) => [labels[r.kind as keyof typeof labels]],
     fields: { 任务状态: (r) => states[r.state] || r.state },
   });
   return (
@@ -74,7 +74,6 @@ export default function Jobs() {
               预计剩余输入约 {r.tokens.toLocaleString()} Token
             </span>
           )}
-          {r.report && <p className="whitespace-pre-wrap">{r.report}</p>}
           <div className="hub-row">
             {Object.entries({
               pause: "暂停",
@@ -109,16 +108,6 @@ export default function Jobs() {
             <details>
               <summary>继续执行</summary>
               <HostTask kind={r.kind as keyof typeof labels} />
-            </details>
-          )}
-          {!!r.history?.length && (
-            <details>
-              <summary>历史报告 · {r.history.length}</summary>
-              {r.history.map((h, i) => (
-                <p className="mt-3 whitespace-pre-wrap" key={i}>
-                  {h.at} · {states[h.state]}　{h.report}
-                </p>
-              ))}
             </details>
           )}
         </div>

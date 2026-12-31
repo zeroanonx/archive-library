@@ -68,7 +68,7 @@ def page(rows, args):
 
 def read(db, path, config, key, args):
     if key == "jobs":
-        return host_tasks.jobs(db, path)
+        return host_tasks.jobs(db, path, include_reports=True)
     if key == "facets":
         return catalog.facets(db)
     if key in ("context", "timeline", "related"):

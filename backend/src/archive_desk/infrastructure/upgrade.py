@@ -159,7 +159,7 @@ def installed_version(skill):
     return (
         json.loads(manifest.read_text(encoding="utf-8"))["version"]
         if manifest.is_file()
-        else "1.5.0"
+        else "1.5.1"
     )
 
 

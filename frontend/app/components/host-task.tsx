@@ -28,7 +28,7 @@ export const labels = {
 
 /** @function 请求与当前库绑定的提示词，跟踪宿主回执并刷新受影响的列表。离开页面由查询库停止轮询
  * @param props 任务种类，决定提示词与刷新范围
- * @return 可复制的完整指令及本机最近一次回传的纯文本报告
+ * @return 可复制的任务指令、执行状态和进度
  */
 export function HostTask(props: {
   kind: keyof typeof labels;
@@ -56,7 +56,7 @@ export function HostTask(props: {
         ? 3500
         : 15000,
   });
-  // 只在当前选择与原任务版本一致时展示报告，切换选择不复用旧报告。
+  // 仅展示与当前选择及版本一致的任务状态。
   const rows = props.rows?.map(({ id, signature }) => ({ id, signature }));
   const data =
     props.rows && JSON.stringify(rows) !== JSON.stringify(latest?.rows)
@@ -105,7 +105,9 @@ export function HostTask(props: {
               disabled={!latest || begin.isPending}
               onClick={() => begin.mutate(false)}
             >
-              {data?.report ? "生成新指令" : "交给 AI"}
+              {state === "done" || state === "failed" || state === "cancelled"
+                ? "生成新指令"
+                : "交给 AI"}
             </button>
           )}
       </div>
@@ -123,14 +125,10 @@ export function HostTask(props: {
             </b>
             <time className="text-muted">{data?.at}</time>
           </div>
-          {state === "stale" ? (
+          {state === "stale" && (
             <p>
               超过 5 分钟未收到进展，AI 可能已暂停或结束。收到回执后会自动更新。
             </p>
-          ) : (
-            data?.report && (
-              <p className="whitespace-pre-wrap wrap-anywhere">{data.report}</p>
-            )
           )}
           {(state === "paused" || state === "stale") && (
             <a className="underline" href="/workspace/jobs">
@@ -171,7 +169,7 @@ export function HostTask(props: {
                   ? "全量复核，将覆盖原结果。"
                   : "增量复核，跳过已完成版本。")}
               复制指令，发给已连接 Archive Desk 完整 MCP 的
-              AI。网页会自动刷新结果。指令 24
+              AI。网页会自动刷新进度，完整报告请在 AI 对话中查看。指令 24
               小时内有效，云端模型可能接收数据并计费。
             </p>
           )}
@@ -198,13 +196,6 @@ export function HostTask(props: {
                   done={data.done}
                   total={data.total}
                 />
-              )}
-              {data.report && (
-                <p className="text-sm text-muted whitespace-pre-wrap wrap-anywhere">
-                  {data.report === "开始核对"
-                    ? "正在核对，结果会自动刷新"
-                    : data.report}
-                </p>
               )}
             </div>
           )}
@@ -251,19 +242,12 @@ export function HostTask(props: {
             ) : (
               <CircleCheck size={16} className="text-accent" />
             )}
-            <b>
-              {state === "failed"
-                ? "已结束 · 未完成"
-                : props.progressInParent
-                  ? "AI 已完成"
-                  : "AI 报告"}
-            </b>
+            <b>{state === "failed" ? "已结束 · 未完成" : "AI 已完成"}</b>
             <time className="ml-auto text-xs text-muted">{data.at}</time>
           </div>
           {state === "done" && !props.progressInParent && (
             <TaskProgress compact finished label={labels[kind] + "已完成"} />
           )}
-          <p className="whitespace-pre-wrap wrap-anywhere">{data.report}</p>
         </div>
       )}
       {(begin.error || error) && (

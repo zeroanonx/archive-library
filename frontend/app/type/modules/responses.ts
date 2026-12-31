@@ -43,13 +43,11 @@ export type Job = {
   full?: boolean;
   kind: string;
   state: string;
-  report?: string;
   at?: string;
   expires: number;
   done?: number;
   total?: number;
   tokens?: number;
-  history?: { state: string; at: string; report: string }[];
 };
 export type Responses = {
   explore: { total: number; rows: Hit[]; indexed: boolean };
@@ -78,7 +76,6 @@ export type Responses = {
       | "failed"
       | "done";
     prompt: string;
-    report?: string;
     at?: string;
   };
   "review-status": ReviewStatus;

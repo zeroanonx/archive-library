@@ -198,6 +198,24 @@ class ManagementTest(unittest.TestCase):
             host_tasks.public_task(self.db, self.path, "projects")["done"], 5
         )
 
+    def test_web_tasks_hide_current_and_previous_reports(self):
+        for report in ("历史结论", "当前结论"):
+            self.act("host_begin", kind="weekly")
+            task = host_tasks.read(self.path, "weekly")
+            args = {"kind": "weekly", "ticket": task["ticket"], "report": report}
+            for state in ("running", "done"):
+                self.act("feedback", state=state, **args)
+                for view in (
+                    host_tasks.public_task(self.db, self.path, "weekly"),
+                    host_tasks.jobs(self.db, self.path)["rows"][0],
+                ):
+                    self.assertEqual(view["state"], state)
+                    self.assertNotIn("report", view)
+                    self.assertNotIn("history", view)
+        row = host_tasks.jobs(self.db, self.path, include_reports=True)["rows"][0]
+        self.assertEqual(row["report"], "当前结论")
+        self.assertEqual(row["history"][0]["report"], "历史结论")
+
     def test_host_lifecycle(self):
         self.act("host_begin", kind="weekly")
         task = host_tasks.read(self.path, "weekly")
@@ -284,6 +302,7 @@ class ManagementTest(unittest.TestCase):
                 "请使用 Archive Desk 完整 MCP 执行以下限定任务。",
             )
             self.assertNotIn("宿主", data["prompt"])
+            self.assertIn("完整报告只在当前 AI 对话中展示", data["prompt"])
             self.assertIn("默认增量", data["prompt"])
             self.assertNotIn("{ticket}", data["prompt"])
             self.assertIn(data["ticket"], data["prompt"])

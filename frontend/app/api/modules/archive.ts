@@ -55,6 +55,8 @@ export async function manage(operation: Operation): Promise<Outcome> {
       Authorization: authorization(),
       "Content-Type": "application/json",
     },
+    // 输入框失焦后可能立即跳转工作区，允许名称保存请求在离页后完成。
+    keepalive: operation.action === "project-name",
     body: JSON.stringify(operation),
   });
   if (response.status === 403) throw Error("凭证失效，请重新打开归档后台");

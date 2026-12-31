@@ -116,7 +116,7 @@ register(
 )
 register(
     "feedback",
-    "仅回写用户从网页复制的指定任务。先 running 核对库，长任务定期回传 running，可同时传本次实际已处理数 done 和总数 total，暂停用 paused，结束用 done 或 failed。报告不含凭据或原文，最多 4000 字。",
+    "仅回写用户从网页复制的指定任务。先 running 核对库，长任务定期回传 running，可同时传本次实际已处理数 done 和总数 total，暂停用 paused，结束用 done 或 failed。report 只填简短状态，不含正文或凭据。完整报告只在当前 AI 对话中展示。",
     {
         "kind": choice(*host_tasks.TASKS),
         "ticket": TEXT,
