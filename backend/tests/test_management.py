@@ -20,6 +20,7 @@ from archive_desk.integrations import sources
 from archive_desk.mcp import mcp_server, mcp_tools
 from archive_desk.services import (
     ai_queue,
+    catalog,
     collection,
     documents,
     host_tasks,
@@ -69,6 +70,56 @@ class ManagementTest(unittest.TestCase):
 
     def act(self, action, **args):
         return manage.execute(self.path, dict(action=action, **args))
+
+    def test_project_directory_sources(self):
+        original = "/Users/demo/FS/sample-app"
+        variant = "/Users/demo/Fs/sample-app"
+        encoded = "Users-demo-FS-sample-app"
+        self.db.executemany(
+            "INSERT INTO tasks(id,project) VALUES(?,?)",
+            [
+                ("cursor:1", original),
+                ("cursor:2", original),
+                ("opencode:3", original),
+                ("4", variant),
+                ("claude:5", variant),
+                ("cursor:6", encoded),
+                ("7", "/Users/other/sample-app"),
+                ("8", "/home/a-b/c"),
+                ("9", "/home/a/b-c"),
+                ("cursor:10", "home-a-b-c"),
+            ],
+        )
+        data = viewer.query(self.db, "/library", {}, "test")
+        self.assertEqual(len(data["projects"]), 7)
+        groups = data["projectGroups"]
+        self.assertEqual([g["n"] for g in groups], [6, 1, 1, 1, 1])
+        group = groups[0]
+        self.assertEqual(group["path"], original)
+        self.assertEqual(
+            [p["path"] for p in group["paths"]], [original, variant, encoded]
+        )
+        self.assertEqual(
+            group["paths"][0]["clients"],
+            [{"source": "cursor", "n": 2}, {"source": "opencode", "n": 1}],
+        )
+        self.assertIn({"source": "codex", "n": 1}, group["paths"][1]["clients"])
+
+    def test_project_directory_logical_links(self):
+        insights.schema(self.db)
+        catalog.schema(self.db)
+        paths = ["/work/one", "/another/two"]
+        self.db.executemany(
+            "INSERT INTO tasks(id,project) VALUES(?,?)", enumerate(paths)
+        )
+        for status, count in [("当前有效", 1), ("已停用", 2)]:
+            card = {"key": "demo", "kind": "逻辑项目", "paths": paths, "status": status}
+            self.db.execute(
+                "REPLACE INTO cards VALUES('demo', 1, ?)", (json.dumps(card),)
+            )
+            data = viewer.query(self.db, "/library", {}, "test")
+            self.assertEqual(len(data["projectGroups"]), count)
+            self.assertEqual(len(data["projects"]), 2)
 
     def test_home_personal_group(self):
         for i, path in enumerate(("资料/甲", "资料/乙", "资料/甲")):

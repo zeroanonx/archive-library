@@ -5,6 +5,11 @@ export type Library = {
   name: string;
   chineseNames?: Record<string, string>;
   names?: Record<string, string>;
+  projectGroups: {
+    path: string;
+    n: number;
+    paths: { path: string; clients: { source: string; n: number }[] }[];
+  }[];
   projects: { path: string; n: number; personal: number }[];
 };
 export type Session = {

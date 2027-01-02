@@ -19,6 +19,68 @@ from archive_desk.services import (
 )
 
 
+def project_directory(db):
+    """原路径清单供筛选和首页使用，项目目录另外按来源聚合，不修改归档。"""
+    paths = {}
+    clients = {}
+    for path, source, n, personal in db.execute(
+        f"""SELECT coalesce(t.project,''),
+            CASE WHEN instr(t.id,':') THEN substr(t.id,1,instr(t.id,':')-1)
+                 ELSE 'codex' END, count(*), sum({collection.personal_document(db)})
+            FROM tasks t GROUP BY 1,2 ORDER BY 1,3 DESC,2"""
+    ):
+        item = paths.setdefault(path, {"path": path, "n": 0, "personal": 0})
+        item["n"] += n
+        item["personal"] += personal
+        clients.setdefault(path, []).append({"source": source, "n": n})
+
+    # 有效逻辑项目优先。只对完整桌面路径归一化，避免同名目录或个人资料误合并。
+    linked = {}
+    for card in catalog.cards(db, "逻辑项目"):
+        if catalog.current(db, card):
+            for path in card["paths"]:
+                if path:
+                    linked.setdefault(path, ("card", card["key"]))
+
+    identities = {}
+    encoded = {}
+    for path in paths:
+        key = path
+        if path.startswith("/Users/") or path[1:3] in (":\\", ":/"):
+            key = path.replace("\\", "/").rstrip("/").casefold()
+        identity = linked.get(path, ("path", key))
+        identities[path] = identity
+        if key.startswith("/") or key[1:3] == ":/":
+            slug = key.strip("/").replace("/", "-").replace(":", "-")
+            encoded.setdefault(slug, set()).add(identity)
+
+    groups = {}
+    for path, rows in clients.items():
+        identity = identities[path]
+        # 从完整路径正向生成客户端编码；多条路径编码相同时，保留独立来源。
+        if path not in linked and all(
+            r["source"] in ("cursor", "claude") for r in rows
+        ):
+            slug = path.lstrip("-")
+            candidates = encoded.get(slug) or encoded.get(slug.casefold())
+            if candidates and len(candidates) == 1:
+                identity = next(iter(candidates))
+        group = groups.setdefault(identity, {"n": 0, "paths": []})
+        group["n"] += paths[path]["n"]
+        group["paths"].append({"path": path, "clients": rows})
+
+    for group in groups.values():
+        # 主行以完整路径为先，避免会话数变化导致行内编辑对象切换。
+        group["paths"].sort(
+            key=lambda p: ("/" not in p["path"] and "\\" not in p["path"], p["path"])
+        )
+        group["path"] = group["paths"][0]["path"]
+    return tuple(
+        sorted(items, key=lambda row: (-row["n"], row["path"]))
+        for items in (paths.values(), groups.values())
+    )
+
+
 def query(db, route, params, name):
     """Keep message bodies out of list responses and bind all search values."""
     db.row_factory = sqlite3.Row
@@ -81,11 +143,7 @@ def query(db, route, params, name):
             },
         )
     if route == "/library":
-        projects = db.execute(
-            f"""SELECT coalesce(t.project,'') path,count(*) n,
-                sum({collection.personal_document(db)}) personal
-                FROM tasks t GROUP BY 1 ORDER BY n DESC,path"""
-        )
+        projects, groups = project_directory(db)
         clients, pending = sources.connections(db)
         return {
             "name": name,
@@ -103,7 +161,8 @@ def query(db, route, params, name):
                 else {}
             ),
             **({"chineseNames": cn} if (cn := project_names.read(db)) else {}),
-            "projects": [dict(row) for row in projects],
+            "projects": projects,
+            "projectGroups": groups,
             "clients": sorted(clients),
             "chooseClients": pending,
         }

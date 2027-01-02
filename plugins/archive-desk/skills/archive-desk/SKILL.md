@@ -20,7 +20,7 @@ description: 安装、设置和管理 Archive Desk 本机归档库及网页、�
 
 - 分析指令仍用 archive_feedback、archive_insights 和 archive_annotate。清理分析只写 note.review，按真实行号写 reason，局部冗余写 paragraphs 和 retain（保留范围与理由）。完整核查相似会话后用 duplicateOf 给出保留版本 ID。需要人工判断的具体段落方案可选复核。全量和增量仅更新分析建议，不授权执行。
 
-检索项目时可把用户所说的中文名称传给 project。完整 MCP 可用 archive_library 的 chineseNames 核对原路径。回答优先标注中文名称（chineseName）和项目短名，同名不同来源分列，不据此合并项目。指定原路径时保持原范围。用户按知识中心分类提问时，用 archive_insights(limit=1) 的 stats.分类 核对分类名，将原分类传给 archive_search 的 category，可与 project 和 question 组合。只查分类时省略 question，传 excerpts=0。分类不明确时先核实，不自行放宽范围。
+检索项目时可把用户所说的中文名称传给 project。完整 MCP 可用 archive_library 的 chineseNames 核对原路径。回答优先标注中文名称（chineseName）和项目短名。按项目名查询时，核对逻辑项目、项目标签和各来源路径。已确认是同一项目的，按各原路径分别检索，按会话 ID 去重后统一汇总，逐项标明客户端和原文出处。仅同名或归属不明时分列。指定路径或客户端时严格限定范围。用户按知识中心分类提问时，用 archive_insights(limit=1) 的 stats.分类 核对分类名，将原分类传给 archive_search 的 category，可与 project 和 question 组合。只查分类时省略 question，传 excerpts=0。分类不明确时先核实，不自行放宽范围。
 
 业务页「提交任务中心」用于排队，「复制指令」只生成外部交接票据。复制已排队任务不改变队列。网页「AI 领取任务」中已勾选并确认领取的任务会由本机 Codex 按票据分别执行。收到指定票据时只处理该项，不再调用 archive_next_task。上传结果回执后提醒用户到任务中心「选择保存位置」，确认知识库或个人库目标目录。原件与提炼结果一起入库。使用 archive_search(question=...) 查到 original 时，在回答中标注原文件名、完整资料 ID 与证据行号，方便从证据打开原件，不输出原件编码。
 
