@@ -70,6 +70,116 @@ class ManagementTest(unittest.TestCase):
     def act(self, action, **args):
         return manage.execute(self.path, dict(action=action, **args))
 
+    def test_home_personal_group(self):
+        for i, path in enumerate(("资料/甲", "资料/乙", "资料/甲")):
+            item = self.act(
+                "personal_write", name=f"{i}.md", project=path, content=f"记录{i}"
+            )
+        with self.db:
+            self.db.execute("DELETE FROM document_areas WHERE id=?", (item["id"],))
+        projects = viewer.query(self.db, "/library", {}, "test")["projects"]
+        self.assertEqual(sum(p["n"] for p in projects), 3)
+        self.assertEqual(sum(p["personal"] for p in projects), 2)
+        personal = viewer.query(self.db, "/sessions", {"group": "personal"}, "test")
+        self.assertEqual({r["project"] for r in personal}, {"资料/甲", "资料/乙"})
+        self.assertTrue(all(r["personal"] for r in personal))
+        scope = {"group": "project", "project": "资料/甲"}
+        public = viewer.query(self.db, "/sessions", scope, "test")
+        self.assertEqual([r["id"] for r in public], [item["id"]])
+        self.assertEqual(
+            len(viewer.query(self.db, "/sessions", {"project": "资料/甲"}, "test")), 2
+        )
+
+    def test_personal_folder_tree(self):
+        folder = self.act("create_folder", name="首展文件")["id"]
+        file = self.act("personal_write", name="记录.md", project="进件/甲", content="原文")
+        with self.db:
+            self.db.execute("INSERT INTO personal_locations VALUES(?,?)", (file["id"], folder))
+        self.act("personal_write", name="记录2.md", content="其他")
+        root = documents.personal(self.db, {"directory": "", "limit": 1})
+        self.assertEqual(root["directories"], [{"name": "首展文件", "total": 1}])
+        self.assertEqual(root["total"], 2)
+        self.assertFalse(root["rows"])
+        self.assertEqual(
+            documents.personal(self.db, {"directory": "", "skip": 1})["rows"][0][
+                "title"
+            ],
+            "记录2.md",
+        )
+        parent = "首展文件/进件"
+        child = self.act("create_folder", parent=parent, name="补充")["id"]
+        self.act("create_folder", name="补充")
+        for name in ("甲", "补充", "a/b"):
+            with self.assertRaises(ValueError):
+                self.act("create_folder", parent=parent, name=name)
+        with self.assertRaises(ValueError):
+            self.act("create_folder", parent="不存在", name="补充")
+        self.assertEqual(documents.personal(self.db, {"directory": parent})["total"], 2)
+        self.assertEqual(
+            documents.personal(self.db, {"directory": parent, "q": "记录"})["total"], 1
+        )
+        self.assertEqual(
+            documents.personal(self.db, {"directory": parent + "/补充"})["total"], 0
+        )
+        self.assertEqual(
+            documents.personal(self.db, {"directory": parent + "/甲"})["rows"][0]["id"],
+            file["id"],
+        )
+        self.assertEqual(documents.personal(self.db, {"folder": folder})["total"], 1)
+        self.assertIn(
+            {"id": child, "name": parent + "/补充", "total": 0},
+            documents.folders(self.db)["rows"],
+        )
+
+    def test_project_directories_and_search_scope(self):
+        for i, project in enumerate(("资料/甲", "资料/乙", "资料/甲", "资料", "")):
+            self.act(
+                "personal_write",
+                name=f"{i}.md",
+                project=project,
+                content=f"离线地图{i}",
+            )
+        root = documents.personal(self.db, {"directory": "", "limit": 1})
+        self.assertEqual(root["directories"], [{"name": "资料", "total": 4}])
+        self.assertEqual(root["total"], 2)
+        self.assertFalse(root["rows"])
+        page = documents.personal(self.db, {"directory": "资料", "skip": 1})
+        self.assertEqual(len(page["directories"]), 1)
+        self.assertEqual(page["rows"][0]["title"], "3.md")
+        self.assertEqual(
+            documents.personal(self.db, {"directory": "资料/甲"})["total"], 2
+        )
+        self.assertEqual(
+            documents.personal(self.db, {"directory": "", "q": "乙"})["total"], 1
+        )
+        self.assertEqual(documents.personal(self.db, {})["total"], 5)
+        uid = page["rows"][0]["id"]
+        with self.db:
+            self.db.execute("INSERT INTO personal_folders VALUES('a','归档')")
+            self.db.execute("INSERT INTO personal_locations VALUES(?,'a')", (uid,))
+            self.db.execute("DELETE FROM document_areas WHERE id != ?", (uid,))
+        for criteria in ({"question": "离线地图"}, {"words": ["离线地图"]}):
+            for area, count in (("sessions", 0), ("public", 4), ("personal", 1)):
+                hits = mcp_server.query(dict(criteria, area=area))["tasks"]
+                self.assertEqual(len(hits), count)
+                self.assertEqual(uid in [r["id"] for r in hits], area == "personal")
+        scope = {"area": "personal", "folder": "归档"}
+        hit = mcp_server.query(dict(scope, question="离线地图"))["tasks"][0]
+        evidence = mcp_server.query(
+            dict(
+                scope, question="离线地图", stage="evidence", id=uid, turn=hit["first"]
+            )
+        )["tasks"][0]["evidence"]
+        self.assertIn("离线地图3", str(evidence))
+        self.assertFalse(mcp_server.query(dict(scope, folder="其他"))["tasks"])
+        for invalid in (
+            {"area": "unknown"},
+            {"folder": "归档"},
+            dict(scope, folder=" "),
+        ):
+            with self.assertRaises(ValueError):
+                mcp_server.query(invalid)
+
     def rows(self, trash=False):
         return viewer.query(
             self.db, "/sessions", {"trash": "1" if trash else "0"}, "test"
@@ -265,7 +375,14 @@ class ManagementTest(unittest.TestCase):
         staged = uploads.listing(self.home, {})["rows"]
         self.assertEqual(len(staged), 1)
         self.assertFalse(staged[0]["waiting"])
+        self.assertTrue(staged[0]["cancelled"])
+        self.assertNotIn("queueId", staged[0])
         self.act("upload_batch")
+        self.assertNotIn("upload", [r["kind"] for r in queue.listing(self.db)["rows"]])
+        self.act("upload_batch", retryCancelled=True)
+        retried = uploads.listing(self.home, {})["rows"][0]
+        self.assertFalse(retried["cancelled"])
+        self.assertNotEqual(retried["queueId"], ids["upload"])
         self.act("host_begin", kind="health")
         task = host_tasks.read(self.path, "weekly")
         self.act(
@@ -291,6 +408,24 @@ class ManagementTest(unittest.TestCase):
                 state="done",
                 report="完成",
             )
+
+    def test_cancel_upload_keeps_original_and_excludes_batch(self):
+        self.act("write_document", name="保留.md", content="保留原件")
+        self.act("upload_batch")
+        ticket = self.act("next_task")["ticket"]
+        row = uploads.listing(self.home, {})["rows"][0]
+        ref = {k: row[k] for k in ("id", "signature")}
+        self.act("upload_cancel", **ref)
+        self.act("write_document", name="新增.md", content="新内容")
+        self.act("upload_batch")
+        by_name = {r["title"]: r for r in uploads.listing(self.home, {})["rows"]}
+        self.assertTrue(by_name["保留.md"]["cancelled"])
+        self.assertTrue(by_name["新增.md"]["waiting"])
+        self.assertTrue(self.act("upload_preview", **ref)["messages"])
+        self.act("upload_begin", **ref)
+        with self.assertRaises(ValueError):
+            self.act("upload_read", ticket=ticket)
+        self.assertTrue(all(r["waiting"] for r in uploads.listing(self.home, {})["rows"]))
 
     def test_cancel_running_and_continue_queue(self):
         for kind in ("weekly", "health"):
@@ -322,6 +457,93 @@ class ManagementTest(unittest.TestCase):
         listing = queue.listing(self.db)
         self.assertFalse(listing["active"])
         self.assertEqual([r["id"] for r in listing["results"]], ids[1:])
+
+    def test_queue_handoff_receipts_and_scope(self):
+        q = ai_queue.Queue(self.path)
+        for kind in ("weekly", "health", "clients"):
+            self.act("host_begin", kind=kind)
+        ids = {r["kind"]: r["id"] for r in q.listing(self.db)["rows"]}
+        prompt = self.act("queue_handoff", ids=[ids["health"], ids["weekly"]])["prompt"]
+        token = prompt.split('queue="')[1].split('"')[0]
+        self.assertNotIn(host_tasks.read(self.path, "health")["ticket"], prompt)
+        self.assertEqual(q.listing(self.db, summary=True)["count"], 1)
+        self.assertTrue(self.act("next_task", queue="other")["finished"])
+        item = self.act("next_task", queue=token)
+        self.assertEqual(item["kind"], "health")
+        self.assertTrue(self.act("next_task", queue=token)["blocked"])
+        with self.assertRaises(ValueError):
+            self.act("release_handoff", id=ids["health"])
+        with self.assertRaises(ValueError):
+            q.start(self.db, {"ids": [ids["weekly"]]})
+        for state in ("running", "done"):
+            self.act(
+                "feedback",
+                kind="health",
+                ticket=item["ticket"],
+                state=state,
+                report="处理",
+            )
+            if state == "running":
+                self.assertTrue(self.act("next_task", queue=token)["blocked"])
+        self.assertEqual(self.act("next_task", queue=token)["kind"], "weekly")
+        self.act("cancel_tasks", ids=[ids["weekly"]])
+        self.assertTrue(self.act("next_task", queue=token)["finished"])
+        self.assertEqual(host_tasks.read(self.path, "clients")["state"], "waiting")
+
+    def test_queue_review_resume_scope(self):
+        self.seed_review_queue()
+        batch, ticket = self.start_cleanup("review")
+        uid = ai_queue.fingerprint(ticket)
+        prompt = self.act("queue_handoff", ids=[uid])["prompt"]
+        token = prompt.split('queue="')[1].split('"')[0]
+        item = self.act("next_task", queue=token)
+        self.assertIn("本项只保存建议", item["instruction"])
+        self.act("cleanup_control", id=batch, mode="pause")
+        self.assertTrue(self.act("next_task", queue=token)["blocked"])
+        self.act("cleanup_control", id=batch, mode="resume")
+        self.assertEqual(self.act("next_task", queue=token)["ticket"], ticket)
+        self.act("cancel_tasks", ids=[uid])
+        self.assertTrue(self.act("next_task", queue=token)["finished"])
+
+    def test_queue_handoff_local_tail(self):
+        q = ai_queue.Queue(self.path)
+        for kind in ("weekly", "health"):
+            self.act("host_begin", kind=kind)
+        ids = [r["id"] for r in q.listing(self.db)["rows"]]
+        called = []
+        workers = []
+        started = threading.Event()
+        finish = threading.Event()
+
+        def run(binary, uid, row, delegate):
+            workers.append(threading.current_thread())
+            called.append(uid)
+            started.set()
+            finish.wait(5)
+            return ""
+
+        with (
+            patch.object(ai_queue, "executable", return_value="codex"),
+            patch.object(ai_queue, "invoke", run),
+        ):
+            q.start(self.db, {"ids": ids})
+            try:
+                self.assertTrue(started.wait(3))
+                with self.assertRaises(ValueError):
+                    q.transfer({"ids": ids, "transfer": True}, self.fail)
+                with self.assertRaises(ValueError):
+                    q.transfer({"ids": ids[1:]}, self.fail)
+                q.transfer(
+                    {"ids": ids[1:], "transfer": True},
+                    lambda: self.act("queue_handoff", ids=ids[1:]),
+                )
+                self.assertEqual(q.listing(self.db)["rows"][0]["handoff"], "waiting")
+                self.act("release_handoff", id=ids[1])
+            finally:
+                finish.set()
+                workers[0].join(5)
+        self.assertEqual(called, ids[:1])
+        self.assertEqual(q.listing(self.db, summary=True)["count"], 2)
 
     def test_web_queue_claim_and_receipts(self):
         self.act("host_begin", kind="weekly")
@@ -416,6 +638,36 @@ class ManagementTest(unittest.TestCase):
             mcp_server.handle(req, full=True, scope=scope)["result"]["isError"]
         )
         self.assertNotIn("archive_delete", ai_queue.queue_tools("execute", False))
+
+    def test_upload_groups(self):
+        def stage(name, **kwargs):
+            return self.act(
+                "stage_document",
+                name=name,
+                content=base64.b64encode(name.encode()).decode(),
+                **kwargs,
+            )
+
+        with self.assertRaises(ValueError):
+            stage("one.md", uploadBatch="invalid")
+        first = stage("one.md", uploadBatch="a" * 32)
+        stage("two.md", uploadBatch="a" * 32)
+        stage("three.md", uploadBatch="b" * 32)
+        stage("old.md")
+        rows = uploads.listing(self.home, {})["rows"]
+        self.assertNotIn("uploadBatch", rows[0])
+        self.assertEqual(
+            [r["uploadBatch"] for r in rows[1:]], ["b" * 32, "a" * 32, "a" * 32]
+        )
+        self.act("upload_batch", ids=[])
+        self.act("upload_batch", ids=[r["id"] for r in rows[2:]])
+        rows = uploads.listing(self.home, {})["rows"]
+        self.assertEqual([r["waiting"] for r in rows], [False, False, True, True])
+        self.act("upload_discard", id=first["id"], signature=first["signature"])
+        with uploads.storage(self.home) as db:
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM upload_groups").fetchone()[0], 2
+            )
 
     def test_upload_queue(self):
         doc = self.act(

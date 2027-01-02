@@ -6,6 +6,8 @@ import { Highlight } from "@/components/ui/highlight";
 import { ToggleGroup, Collapsible } from "radix-ui";
 import {
   CalendarDays,
+  Download,
+  FileText,
   GitBranch,
   ChevronDown,
   UserRound,
@@ -28,7 +30,7 @@ import { ClientIcon } from "@/components/client-icon";
 
 /** *********************************** S 阅读定位 **************************************** */
 /**
- * @function 选中会话后按行序查看对话或补丁，切换类型后从首个命中重新定位
+ * @function 资料默认展示原件，搜索与证据定位优先显示提取文字，普通会话按行查看对话或补丁，切换类型后从首个命中重新定位
  * @param props 已选择的会话元数据及当前搜索词
  * @return 阅读区和加载、错误、无内容状态
  */
@@ -59,7 +61,9 @@ export function Reader(props: {
       sessionStorage.getItem("archive-line")?.startsWith(session.id + ":") ===
         true
   );
-  const [mode, setMode] = useState("all");
+  const source = clientOf(session.id);
+  const isDocument = source === "documents";
+  const [mode, setMode] = useState(isDocument && !original ? "file" : "all");
   const [index, setIndex] = useState(0);
   const thread = useRef<HTMLDivElement>(null);
   const { data, error, isPending } = useQuery({
@@ -67,8 +71,11 @@ export function Reader(props: {
     queryFn: ({ signal }) =>
       read("messages", { id: session.id, paragraphs: "1" }, signal),
   });
-  const source = clientOf(session.id);
-  const clientName = clientNames.get(source) || source;
+  const clientName = session.personal
+    ? "个人库"
+    : isDocument
+      ? "上传资料"
+      : clientNames.get(source) || source;
   const pictures = useQuery({
     queryKey: ["pictures", session.id, session.signature],
     queryFn: ({ signal }) => read("pictures", { id: session.id }, signal),
@@ -139,13 +146,17 @@ export function Reader(props: {
       <header className="border-b border-line px-5 lg:px-9 pt-5 lg:pt-5">
         <Collapsible.Root>
           <Collapsible.Trigger className="flex items-center gap-2 text-xs text-muted max-w-full hover:text-accent group">
-            <span className="shrink-0 max-w-[35%] truncate">{clientName}</span>
-            <span aria-hidden>/</span>
-            <ProjectLabel
-              layout="inline"
-              path={session.project}
-              library={props}
-            />
+            <span className="shrink-0 max-w-36 truncate">{clientName}</span>
+            {!session.personal && (
+              <>
+                <span aria-hidden>/</span>
+                <ProjectLabel
+                  layout="inline"
+                  path={session.project}
+                  library={props}
+                />
+              </>
+            )}
             <ChevronDown
               size={14}
               className="group-data-[state=open]:rotate-180"
@@ -159,21 +170,6 @@ export function Reader(props: {
             {session.title}
           </Collapsible.Content>
         </Collapsible.Root>
-        {source === "documents" && (
-          <div className="hub-row">
-            <DocumentOriginal key={session.id} id={session.id} />
-            <button
-              className="act"
-              disabled={documentDownload.isPending}
-              onClick={() => documentDownload.mutate()}
-            >
-              下载上传原件
-            </button>
-            {documentDownload.error && (
-              <span role="alert">{documentDownload.error.message}</span>
-            )}
-          </div>
-        )}
         {bookmark.error && <p role="alert">{bookmark.error.message}</p>}
         {plan && (
           <div className="hub-row text-xs">
@@ -202,19 +198,36 @@ export function Reader(props: {
             {undo.error && <span role="alert">{undo.error.message}</span>}
           </div>
         )}
-        <h1
-          title={session.title || ""}
-          className="mt-3 text-[18px] lg:text-[20px] font-semibold tracking-tight line-clamp-2 break-all leading-snug"
-        >
-          <Highlight
-            text={
-              session.alias ||
-              session.aiTitle ||
-              sessionTitle(session.title, !keyword)
-            }
-            keyword={keyword}
-          />
-        </h1>
+        <div className="mt-3 flex items-center gap-3">
+          <h1
+            title={session.title || ""}
+            className="min-w-0 text-[18px] lg:text-[20px] font-semibold tracking-tight line-clamp-2 break-all leading-snug"
+          >
+            <Highlight
+              text={
+                (isDocument && session.title) ||
+                session.alias ||
+                session.aiTitle ||
+                sessionTitle(session.title, !keyword)
+              }
+              keyword={keyword}
+            />
+          </h1>
+          {isDocument && (
+            <button
+              type="button"
+              className="ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line px-2.5 h-7 text-xs text-muted hover:bg-soft hover:text-ink disabled:opacity-50"
+              disabled={documentDownload.isPending}
+              onClick={() => documentDownload.mutate()}
+            >
+              <Download size={14} />
+              {documentDownload.isPending ? "下载中…" : "下载原件"}
+            </button>
+          )}
+        </div>
+        {documentDownload.error && (
+          <p role="alert">{documentDownload.error.message}</p>
+        )}
         <div className="flex items-center text-muted gap-2 text-xs mt-3">
           <CalendarDays size={14} />
           <span className="shrink-0">
@@ -243,14 +256,22 @@ export function Reader(props: {
             }}
             className="modes"
           >
-            {[
-              { key: "all", text: "全部记录", Icon: Layers },
-              { key: "chat", text: "对话", Icon: MessagesSquare },
-              { key: "patch", text: "代码补丁", Icon: FileDiff },
-            ]
+            {(isDocument
+              ? [
+                  { key: "file", text: "原文件", Icon: FileText },
+                  { key: "all", text: "提取文字", Icon: Layers },
+                ]
+              : [
+                  { key: "all", text: "全部记录", Icon: Layers },
+                  { key: "chat", text: "对话", Icon: MessagesSquare },
+                  { key: "patch", text: "代码补丁", Icon: FileDiff },
+                ]
+            )
               .filter(
                 ({ key }) =>
-                  key === "all" || data?.some((m) => m.role === "patch_attempt")
+                  isDocument ||
+                  key === "all" ||
+                  data?.some((m) => m.role === "patch_attempt")
               )
               .map(({ key, text, Icon }) => (
                 <ToggleGroup.Item
@@ -264,36 +285,42 @@ export function Reader(props: {
                 </ToggleGroup.Item>
               ))}
           </ToggleGroup.Root>
-          <input
-            type="search"
-            className="field max-w-full"
-            aria-label="会话内查找"
-            placeholder={keyword || "会话内查找"}
-            value={local}
-            onChange={(e) => {
-              searchLocal(e.target.value);
-              setIndex(0);
-            }}
-          />
-          {term && !hits.length && <span>无匹配消息</span>}
-          {hits.length > 1 && (
-            <button
-              aria-label="上一条匹配消息"
-              onClick={() => setIndex((index + hits.length - 1) % hits.length)}
-            >
-              上一条
-            </button>
-          )}
-          {hits.length > 0 && (
-            <button
-              id="next"
-              className="flex gap-1 items-center text-xs text-accent pb-2"
-              aria-label="下一条匹配消息"
-              onClick={() => setIndex((index + 1) % hits.length)}
-            >
-              {(index % hits.length) + 1} / {hits.length}
-              <ArrowDown size={14} />
-            </button>
+          {mode !== "file" && (
+            <>
+              <input
+                type="search"
+                className="field max-w-full"
+                aria-label="会话内查找"
+                placeholder={keyword || "会话内查找"}
+                value={local}
+                onChange={(e) => {
+                  searchLocal(e.target.value);
+                  setIndex(0);
+                }}
+              />
+              {term && !hits.length && <span>无匹配消息</span>}
+              {hits.length > 1 && (
+                <button
+                  aria-label="上一条匹配消息"
+                  onClick={() =>
+                    setIndex((index + hits.length - 1) % hits.length)
+                  }
+                >
+                  上一条
+                </button>
+              )}
+              {hits.length > 0 && (
+                <button
+                  id="next"
+                  className="flex gap-1 items-center text-xs text-accent pb-2"
+                  aria-label="下一条匹配消息"
+                  onClick={() => setIndex((index + 1) % hits.length)}
+                >
+                  {(index % hits.length) + 1} / {hits.length}
+                  <ArrowDown size={14} />
+                </button>
+              )}
+            </>
           )}
         </div>
       </header>
@@ -307,7 +334,9 @@ export function Reader(props: {
             原始归档已变化或无法读取，附件暂不可用。请同步后重试。
           </p>
         )}
-        {isPending ? (
+        {mode === "file" ? (
+          <DocumentOriginal key={session.id} id={session.id} inline />
+        ) : isPending ? (
           <TaskProgress label="正在读取会话" />
         ) : error ? (
           <div role="alert">{error.message} · 点击刷新重试</div>

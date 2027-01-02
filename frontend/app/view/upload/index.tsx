@@ -5,6 +5,8 @@ import { PersonalFolders } from "@/components/personal-folders";
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ChevronRight,
+  Layers,
   CloudUpload,
   FileText,
   FolderOpen,
@@ -23,7 +25,7 @@ type BatchRow = { path: string; error?: string };
 
 /** *********************************** S 文件接收 **************************************** */
 /** @function 在独立上传页管理文件、目录和 AI 处理范围
- * @return 文件拖放、批次结果、待处理清单与同步设置
+ * @return 文件拖放、批次结果、暂存文件与任务分组与同步设置
  */
 export default function Upload() {
   const dashboard = useDashboard().data;
@@ -42,7 +44,7 @@ export default function Upload() {
             资料目录同步 · {dashboard.documentFolder ? "已开启" : "已关闭"}
           </summary>
           <p>
-            启用后，手动和定时同步都会读取当前知识库「待导入」目录内支持的文件，按子目录归属项目。原件暂存在本机，修改后产生新的待处理文件。AI
+            启用后，手动和定时同步都会读取当前知识库「待导入」目录内支持的文件，按子目录归属项目。原件暂存在本机，修改后产生新的暂存文件。AI
             整理需要单独发起。
           </p>
           <div className="hub-row">
@@ -171,6 +173,8 @@ function Documents(props: { projects: Library["projects"] }) {
         if (!choice) return;
         keep = choice === "keep";
       }
+      // 一次选择或拖放对应同一批次，跨子目录和平铺均不改变分组。
+      const uploadBatch = crypto.randomUUID().replaceAll("-", "");
       for (const [i, item] of items.entries()) {
         const { file, path } = item;
         showProgress(i + 1 + " / " + items.length + " · " + path);
@@ -191,6 +195,7 @@ function Documents(props: { projects: Library["projects"] }) {
               : "";
             await manage({
               action: "stage_document",
+              uploadBatch,
               content,
               name: file.name,
               project: [base, subfolder].filter(Boolean).join("/"),
@@ -315,16 +320,18 @@ function Documents(props: { projects: Library["projects"] }) {
       >
         <CloudUpload
           className="text-accent"
-          size={32}
+          size={24}
           strokeWidth={1.6}
           aria-hidden
         />
-        <h2>拖拽文件或文件夹到此处</h2>
-        <span className="text-muted text-xs">
-          支持文本、Markdown、Office、PDF 和图片 · 单文件最多 16 MiB，正文最多 2
-          MiB
-        </span>
-        <div className="hub-row mt-2 justify-center">
+        <div className="min-w-0">
+          <h2>拖拽文件或文件夹到此处</h2>
+          <span className="text-muted text-xs leading-5">
+            支持文本、Markdown、Office、PDF 和图片 · 单文件最多 16 MiB，正文最多
+            2 MiB
+          </span>
+        </div>
+        <div className="hub-row justify-center md:ml-auto">
           <button
             className="act primary"
             disabled={job.isPending}
@@ -342,51 +349,54 @@ function Documents(props: { projects: Library["projects"] }) {
           </button>
         </div>
         {job.isPending && (
-          <p role="status" className="max-w-full truncate">
+          <p role="status" className="basis-full max-w-full truncate">
             {progress}
           </p>
         )}
       </div>
       {job.error && <p role="alert">{job.error.message}</p>}
       {!!results.length && (
-        <div className="rounded-xl border border-line overflow-hidden">
-          <div className="hub-row px-4 py-2 bg-soft">
-            <b>本批上传</b>
-            <span role="status" className="text-muted">
-              已暂存 {results.length - failed} · 失败 {failed}
-            </span>
-            {!job.isPending && (
-              <button
-                className="hub-action ml-auto"
-                onClick={() => setResults([])}
-              >
-                清除记录
-              </button>
-            )}
-          </div>
-          <ul className="max-h-48 overflow-auto divide-y divide-line">
-            {results.map(({ path, error }, i) => (
-              <li key={i} className="flex items-center gap-2 px-4 py-2 text-xs">
-                {error ? (
-                  <CircleAlert size={15} className="text-critical shrink-0" />
-                ) : (
-                  <CircleCheck size={15} className="shrink-0 text-muted" />
-                )}
-                <span className="min-w-0 flex-1 truncate" title={path}>
-                  {path}
-                </span>
-                <span
-                  className={
-                    error
-                      ? "text-critical max-w-1/2 wrap-anywhere"
-                      : "text-muted"
-                  }
+        <div className="relative rounded-lg bg-soft overflow-hidden">
+          <details key={failed ? "error" : "ok"} open={!!failed}>
+            <summary className="px-4 py-2 text-xs bg-soft">
+              本次上传 · 已暂存 {results.length - failed} 份
+              {failed ? " · 失败 " + failed + " 份" : ""}
+            </summary>
+            <ul className="max-h-48 overflow-auto divide-y divide-line">
+              {results.map(({ path, error }, i) => (
+                <li
+                  key={i}
+                  className="flex items-center gap-2 px-4 py-2 text-xs"
                 >
-                  {error || "已暂存"}
-                </span>
-              </li>
-            ))}
-          </ul>
+                  {error ? (
+                    <CircleAlert size={15} className="text-critical shrink-0" />
+                  ) : (
+                    <CircleCheck size={15} className="shrink-0 text-muted" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate" title={path}>
+                    {path}
+                  </span>
+                  <span
+                    className={
+                      error
+                        ? "text-critical max-w-1/2 wrap-anywhere"
+                        : "text-muted"
+                    }
+                  >
+                    {error || "已暂存"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </details>
+          {!job.isPending && (
+            <button
+              className="hub-action absolute right-1 top-0.5"
+              onClick={() => setResults([])}
+            >
+              清除记录
+            </button>
+          )}
         </div>
       )}
     </section>
@@ -394,77 +404,183 @@ function Documents(props: { projects: Library["projects"] }) {
 }
 /** *********************************** E 文件接收 **************************************** */
 
-/** *********************************** S 待处理区 **************************************** */
+/** *********************************** S 暂存区 **************************************** */
 /** @function 查询暂存标题、正文和已提炼的内容，宿主工作时定期刷新
  * @return 未确认入库的文件和决策入口
  */
 function Queue() {
   const [q, search] = useState("");
+  const [cancelled, showCancelled] = useState(false);
   const queue = useQuery({
     queryKey: ["uploads", q],
+    refetchOnWindowFocus: "always",
     queryFn: ({ signal }) => read("uploads", { q }, signal),
     refetchInterval: (query) =>
       query.state.data?.rows.some((r) => r.waiting) ? 3000 : false,
   });
+  /** @computed 按服务端取消状态分组，文件数与仍有效的 AI 任务数分开统计 */
+  const files = queue.data?.rows ?? [];
+  const stopped = files.filter((r) => r.cancelled);
+  const current = files.filter((r) => !r.cancelled);
+  const rows = cancelled ? stopped : current;
+  const requests = current.filter((r) => r.queueId);
+  /** @computed 搜索和取消状态先限定可见文件，未记录批次的旧资料单独展示。 */
+  const batches = new Map<string, typeof rows>();
+  for (const row of rows) {
+    const key = row.uploadBatch || "legacy";
+    const group = batches.get(key);
+    if (group) group.push(row);
+    else batches.set(key, [row]);
+  }
   return (
     <section className="space-y-3">
       <div className="hub-row">
-        <h2>
-          待处理{" "}
-          <span className="hub-pill">{queue.data?.rows.length ?? "…"}</span>
-        </h2>
+        <div className="hub-tabs" aria-label="上传文件分组">
+          <button
+            aria-pressed={!cancelled}
+            onClick={() => showCancelled(false)}
+          >
+            暂存文件 {current.length}
+          </button>
+          <button aria-pressed={cancelled} onClick={() => showCancelled(true)}>
+            已取消 {stopped.length}
+          </button>
+        </div>
+        <span className="hub-pill">有效 AI 任务 {requests.length}</span>
         <label className="list-search sm:ml-auto sm:max-w-72">
           <Search size={15} />
           <input
             type="search"
             placeholder="搜索文件、正文或提炼结果"
-            aria-label="检索待处理文件"
+            aria-label="检索暂存文件"
             value={q}
             onChange={(e) => search(e.target.value)}
           />
         </label>
-        {!q && queue.data?.rows.some((r) => !r.note && !r.waiting) && (
-          <div className="hub-row">
-            <b>批量清理和提炼</b>
-            <TaskActions operation={{ action: "upload_batch" }} />
-          </div>
-        )}
-        {!q && queue.data?.rows.some((r) => r.queueId) && (
-          <div className="hub-row">
-            <b>已有上传任务</b>
-            <TaskActions
-              operation={{
-                action: "deliver_task",
-                ids: queue.data.rows.flatMap((r) =>
-                  r.queueId ? [r.queueId] : []
-                ),
-              }}
-            />
-          </div>
-        )}
       </div>
-      <PublishUploads rows={queue.data?.rows ?? []} />
+      {!q && batches.size > 1 && (
+        <details className="upload-tools">
+          <summary>跨批次操作</summary>
+          <UploadActions rows={rows} cancelled={cancelled} />
+        </details>
+      )}
+      {cancelled && (
+        <p className="text-xs text-muted">
+          已停止 AI
+          处理。原件和已有结果仍可查看或保存，普通批量提交会跳过这些文件。
+        </p>
+      )}
+
+      {!!q && <PublishUploads rows={rows} />}
       {queue.error && <p role="alert">{queue.error.message}</p>}
       {queue.isLoading && <p className="text-muted">正在读取暂存文件…</p>}
-      {queue.data && !queue.data.rows.length && (
-        <p className="hub-empty">{q ? "没有匹配的文件" : "暂无待处理文件"}</p>
+      {queue.data && !rows.length && (
+        <p className="hub-empty">
+          {q
+            ? "没有匹配的文件"
+            : cancelled
+              ? "暂无已取消的任务"
+              : "暂无暂存文件"}
+        </p>
       )}
-      {!!queue.data?.rows.length && (
+      {!!rows.length && (
         <div className="overflow-hidden rounded-xl border border-line divide-y divide-line">
-          <div className="upload-row hidden xl:grid bg-soft text-xs text-muted">
-            <span>文件 / 项目</span>
-            <span>状态</span>
-            <span className="text-right">操作</span>
-          </div>
-          {queue.data?.rows.map((row) => (
-            <Pending key={row.id + row.plan} row={row} q={q} />
-          ))}
+          {Array.from(batches, ([key, group]) => {
+            const first = group[0];
+            const ready = group.filter((r) => r.note && !r.waiting).length;
+            const waiting = group.filter((r) => r.waiting).length;
+            const staged = group.length - ready - waiting;
+            const states = cancelled
+              ? [group.length + " 份已取消"]
+              : [
+                  waiting && waiting + " 份等待处理",
+                  ready && ready + " 份已提炼",
+                  staged && staged + " 份已暂存",
+                ].filter(Boolean);
+            return (
+              <details key={key} className="upload-group">
+                <summary>
+                  <ChevronRight size={15} />
+                  <Layers size={16} />
+                  <span className="min-w-0 flex-1">
+                    <b className="block truncate">
+                      {first.uploadBatch
+                        ? first.title + (group.length > 1 ? " 等" : "")
+                        : "未分批资料"}
+                    </b>
+                    <span className="block truncate text-xs text-muted">
+                      {first.uploadedAt
+                        ? new Date(first.uploadedAt * 1000).toLocaleString(
+                            "zh-CN",
+                            { hour12: false }
+                          ) + " · "
+                        : ""}
+                      {first.uploadBatch
+                        ? "批次 " + first.uploadBatch.slice(0, 6)
+                        : "未记录上传批次"}
+                    </span>
+                  </span>
+                  <span className="text-xs text-muted max-sm:max-w-24 text-right">
+                    {states.join(" · ")}
+                  </span>
+                  {states.length > 1 && (
+                    <span className="hub-pill">共 {group.length} 份</span>
+                  )}
+                </summary>
+                {!q && <UploadActions rows={group} cancelled={cancelled} />}
+                {group.map((row) => (
+                  <Pending key={row.id + row.plan} row={row} q={q} />
+                ))}
+              </details>
+            );
+          })}
         </div>
       )}
       <p className="text-muted text-xs">
         原件保存在本机。交给宿主 AI 后，正文可能发送到模型服务。
       </p>
     </section>
+  );
+}
+/** @function 仅向任务中心交接当前分组内符合条件的文件，已生成的票据直接复用
+ * @param props 当前分组的文件和取消状态
+ * @return 新建、转交与批量保存入口
+ */
+function UploadActions({
+  rows,
+  cancelled,
+}: {
+  rows: Responses["uploads"]["rows"];
+  cancelled: boolean;
+}) {
+  const ids = rows
+    .filter((r) => cancelled || (!r.note && !r.waiting))
+    .map((r) => r.id);
+  const requests = rows.flatMap((r) => (r.queueId ? [r.queueId] : []));
+  return (
+    <div className="upload-actions">
+      {!!ids.length && (
+        <div className="hub-row">
+          <span>
+            {cancelled ? "重新处理" : "清理和提炼"} · {ids.length}
+          </span>
+          <TaskActions
+            operation={{
+              action: "upload_batch",
+              retryCancelled: cancelled,
+              ids,
+            }}
+          />
+        </div>
+      )}
+      {!!requests.length && (
+        <div className="hub-row">
+          <span>已有任务 · {requests.length}</span>
+          <TaskActions operation={{ action: "deliver_task", ids: requests }} />
+        </div>
+      )}
+      <PublishUploads rows={rows} />
+    </div>
   );
 }
 /** @function 按文件核对原文、提炼结果与整份清理方案
@@ -558,68 +674,35 @@ function Pending(props: {
           </span>
         </button>
         <span className="text-xs text-muted">
-          {row.waiting
-            ? "等待处理"
-            : needsDecision
-              ? "待确认"
-              : row.note
-                ? "已提炼"
-                : "已暂存"}
+          {row.cancelled
+            ? "已取消"
+            : row.waiting
+              ? "等待处理"
+              : needsDecision
+                ? "待确认"
+                : row.note
+                  ? "已提炼"
+                  : "已暂存"}
         </span>
-        <div className="hub-row xl:justify-end max-xl:col-span-2">
-          <button className="hub-action" onClick={() => details("")}>
-            预览
-          </button>
-          {row.note && !row.waiting ? (
-            <button
-              className="hub-action source-link"
-              onClick={() => details()}
-            >
-              {needsDecision ? "核对方案" : "查看结果"}
-            </button>
-          ) : (
-            <TaskActions
-              disabled={job.isPending}
-              operation={
-                row.queueId
-                  ? { action: "deliver_task", ids: [row.queueId] }
-                  : { action: "upload_begin", ...ref }
-              }
-            />
-          )}
-          {!row.waiting && !needsDecision && saveButtons}
-          <button
-            className="hub-action hover:text-critical"
-            disabled={job.isPending}
-            aria-label={"放弃暂存 " + row.title}
-            title="放弃暂存"
-            onClick={() => confirmDiscard(true)}
-          >
-            <Trash2 size={15} />
-          </button>
-        </div>
+        <button
+          className="hub-action"
+          onClick={() => details(row.note ? undefined : q)}
+        >
+          {needsDecision ? "核对方案" : row.note ? "查看结果" : "详情"}
+          <ChevronRight size={14} />
+        </button>
       </div>
-      {discard && (
-        <div className="hub-row px-4 pb-2">
-          <span>仅移除暂存副本，保留电脑原件。</span>
-          <button
-            className="act danger"
-            disabled={job.isPending}
-            onClick={() => job.mutate({ action: "upload_discard", ...ref })}
-          >
-            确认丢弃
-          </button>
-          <button className="act" onClick={() => confirmDiscard(false)}>
-            取消
-          </button>
-        </div>
-      )}
       {job.error && (
         <p className="px-4" role="alert">
           {job.error.message}
         </p>
       )}
-      <dialog className="upload-preview" ref={modal} aria-label={row.title}>
+      <dialog
+        className="upload-preview"
+        onClose={() => confirmDiscard(false)}
+        ref={modal}
+        aria-label={row.title}
+      >
         <div className="hub-row sticky top-0 bg-surface border-b border-line py-3">
           <b className="min-w-0 flex-1 truncate">{row.title}</b>
           <a data-task-center href="/workspace/jobs" className="act">
@@ -646,11 +729,20 @@ function Pending(props: {
               查看命中段落
             </button>
           )}
-          {row.waiting ? (
+          {row.queueId && (
+            <TaskActions
+              disabled={job.isPending}
+              operation={{ action: "deliver_task", ids: [row.queueId] }}
+            />
+          )}
+          {row.queueId ? (
             <button
               className="act"
               disabled={job.isPending}
-              onClick={() => job.mutate({ action: "upload_cancel", ...ref })}
+              onClick={() =>
+                row.queueId &&
+                job.mutate({ action: "cancel_tasks", ids: [row.queueId] })
+              }
             >
               取消 AI 处理
             </button>
@@ -736,7 +828,33 @@ function Pending(props: {
             </p>
           </>
         )}
-        <div className="hub-row">{saveButtons}</div>
+        <div className="hub-row border-t border-line pt-3">
+          {saveButtons}{" "}
+          <button
+            className="hub-action hover:text-critical"
+            disabled={job.isPending}
+            aria-label={"放弃暂存 " + row.title}
+            title="放弃暂存"
+            onClick={() => confirmDiscard(true)}
+          >
+            <Trash2 size={15} />
+          </button>
+        </div>{" "}
+        {discard && (
+          <div className="hub-row px-4 pb-2">
+            <span>仅移除暂存副本，保留电脑原件。</span>
+            <button
+              className="act danger"
+              disabled={job.isPending}
+              onClick={() => job.mutate({ action: "upload_discard", ...ref })}
+            >
+              确认丢弃
+            </button>
+            <button className="act" onClick={() => confirmDiscard(false)}>
+              取消
+            </button>
+          </div>
+        )}
         {(preview.error || job.error) && (
           <p role="alert">{(preview.error || job.error)?.message}</p>
         )}
@@ -763,4 +881,4 @@ function Pending(props: {
     </div>
   );
 }
-/** *********************************** E 待处理区 **************************************** */
+/** *********************************** E 暂存区 **************************************** */

@@ -1,5 +1,6 @@
 """Exercise the actual JSON-RPC transport with an isolated local library."""
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -130,6 +131,30 @@ class ProtocolTest(unittest.TestCase):
         self.call("upload_result", ticket=ticket, note=note)
         self.call("upload_result", ticket=ticket, note=note, fail=True)
         self.assertNotIn("ticket", self.call("next_task"))
+
+    def test_queue_handoff_protocol(self):
+        self.setup_library()
+        doc = self.confirmed("write_document", name="队列.md", content="上传资料")
+        with sqlite3.connect(self.library / ".uploads" / "queue.sqlite3") as db:
+            db.execute(
+                "INSERT INTO requests VALUES(?,?,?)",
+                (doc["id"], "upload-ticket", 4102444800),
+            )
+        db.close()
+        with sqlite3.connect(self.library / "archive-desk.sqlite3") as db:
+            db.execute(
+                "INSERT INTO queue_handoffs VALUES(?,?,1,'upload',0,4102444800,0)",
+                (
+                    hashlib.sha256(b"upload-ticket").hexdigest(),
+                    hashlib.sha256(b"batch").hexdigest(),
+                ),
+            )
+        db.close()
+        self.assertNotIn("ticket", self.call("next_task"))
+        item = self.call("next_task", queue="batch")
+        self.assertEqual(item["ticket"], "upload-ticket")
+        self.assertIn("archive_upload_read", item["instruction"])
+        self.assertTrue(self.call("next_task", queue="batch")["blocked"])
 
     def test_manifest_and_access(self):
         spec = json.loads((PLUGIN / "mcp.json").read_text())["mcpServers"][

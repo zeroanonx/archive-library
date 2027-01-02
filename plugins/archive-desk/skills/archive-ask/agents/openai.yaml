@@ -1,0 +1,4 @@
+interface:
+  display_name: "Archive Ask · 直接提问"
+  short_description: "搜索历史会话、知识库和个人库资料，直接回答问题并附原文出处"
+  default_prompt: "请用 $archive-ask 搜索历史会话、知识库和个人库，回答我的问题，并为每项结论附上可核对的原文出处。"

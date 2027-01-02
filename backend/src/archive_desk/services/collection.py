@@ -27,6 +27,14 @@ def labels(db):
     return "LEFT JOIN (SELECT NULL id,NULL alias,0 starred,0 pinned) l ON 0"
 
 
+def personal_document(db):
+    """首页目录和列表按实际入库位置归组，旧库没有分区记录时仍按项目展示。"""
+    if not catalog.exists(db, "document_areas"):
+        return "0"
+    return """(t.id LIKE 'documents:%' AND EXISTS (
+        SELECT 1 FROM document_areas d WHERE d.id=t.id AND d.area='personal'))"""
+
+
 def sessions(db, params):
     prefix = "bin_" if params.get("trash") == "1" else ""
     names = project_names.read(db)
@@ -45,10 +53,16 @@ def sessions(db, params):
         keys = {f"path{i}": path for i, path in enumerate(paths)}
         filters.update(keys)
         condition = "t.project IN (" + ",".join(":" + k for k in keys) + ")"
+    personal = personal_document(db)
+    group = params.get("group")
+    if group == "personal":
+        condition += f" AND {personal}"
+    elif group == "project":
+        condition += f" AND NOT {personal}"
     # Return one bounded context excerpt per hit. instr treats % and _ literally.
     rows = db.execute(
         f"""
-        SELECT t.id,{title} aiTitle,substr(t.title,1,160) title,t.project,t.archived,t.branch,t.signature,
+        SELECT t.id,{personal} personal,{title} aiTitle,substr(t.title,1,160) title,t.project,t.archived,t.branch,t.signature,
                l.alias,coalesce(l.starred,0) starred,coalesce(l.pinned,0) pinned,
                CASE WHEN :q!='' THEN coalesce((
                     SELECT substr(body,max(1,instr(lower(body),lower(:q))-32),length(:q)+84)
@@ -66,6 +80,8 @@ def sessions(db, params):
     )
     result = [dict(row) for row in rows]
     for item in result:
+        if item.pop("personal"):
+            item["personal"] = True
         if item["project"] in names:
             item["chineseName"] = names[item["project"]]
     return result

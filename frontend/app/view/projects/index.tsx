@@ -1,4 +1,5 @@
 "use client";
+import { ArrowLeft, Folder, Pencil, Check } from "lucide-react";
 import { ProjectSpace } from "./space";
 import { ProjectLabel } from "@/components/ui/project-label";
 import { useFilteredList } from "@/components/workspace/list-filters";
@@ -11,8 +12,8 @@ import { manage, read } from "@/api";
 import { projectName } from "@/utils";
 import type { Library } from "@/type";
 
-/** @function 按原始项目标识展示和筛选项目，名称编辑由每行独立管理
- * @return 支持原始路径和自定义名称查找的项目表单
+/** @function 按原始项目标识展示和筛选项目，打开详情时保留目录筛选与页码
+ * @return 项目目录或选中项目的知识空间
  */
 export default function Projects() {
   const query = useQuery({
@@ -32,13 +33,36 @@ export default function Projects() {
       显示名: (p) => (query.data?.names?.[p.path] ? "已自定义" : "默认名称"),
     },
   });
-  const items = list.page;
+  const [selected, select] = useState<string>();
+  const current = query.data?.projects.find((p) => p.path === selected);
+  if (current)
+    return (
+      <>
+        <div className="hub-row">
+          <button className="act" autoFocus onClick={() => select(undefined)}>
+            <ArrowLeft size={15} />
+            项目目录
+          </button>
+          <h2 className="min-w-0 truncate">
+            <ProjectLabel
+              path={current.path}
+              library={query.data}
+              layout="inline"
+            />
+          </h2>
+        </div>
+        <p className="text-xs text-muted">{current.path}</p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <ProjectNames path={current.path} library={query.data} />
+          <span className="col-span-full text-xs text-muted">
+            自动保存 · 中文名称可用于 AI 检索，显示名称留空恢复原名。
+          </span>
+        </div>
+        <ProjectSpace path={current.path} total={current.n} />
+      </>
+    );
   return (
     <>
-      <p className="text-muted">
-        输入后自动保存。中文名称可用于 AI
-        检索。显示名称留空恢复原短名，两个字段均不改变来源路径。
-      </p>
       <details className="hub-card">
         <summary>AI 建议项目名称与跨来源关联</summary>
         <HostTask kind="projects" />
@@ -46,7 +70,7 @@ export default function Projects() {
       </details>
       {list.controls}
       {query.error && <p role="alert">{query.error.message}</p>}
-      {!items?.length && (
+      {!list.page.length && (
         <p className="hub-empty">
           {query.isPending ? (
             <TaskProgress label="正在读取项目" />
@@ -55,25 +79,50 @@ export default function Projects() {
           )}
         </p>
       )}
-      <div className="hub-list">
-        {items?.map(({ path, n }) => (
-          <div key={path}>
-            <div className="grid gap-3 items-center sm:grid-cols-2 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
-              <div className="min-w-0 sm:col-span-2 xl:col-span-1">
-                <div className="flex items-center gap-3 text-sm font-semibold">
-                  <ProjectLabel path={path} library={query.data} />
-                  <span className="ml-auto shrink-0 rounded-md bg-soft px-2 py-1 text-xs font-normal tabular-nums text-muted">
-                    {n} 条
-                  </span>
-                </div>
-                <p className="mt-1 text-xs text-muted">{path || "无路径"}</p>
-              </div>
-              {path && <ProjectNames path={path} library={query.data} />}
-            </div>
-            {path && <ProjectSpace path={path} total={n} />}
-          </div>
-        ))}
-      </div>
+      {!!list.page.length && (
+        <div className="record-list">
+          <table aria-label="项目目录">
+            <thead>
+              <tr>
+                <th className="w-[30%]">项目名称</th>
+                <th>来源路径</th>
+                <th className="w-20">会话数</th>
+                <th className="w-28 text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.page.map(({ path, n }) => (
+                <tr key={path}>
+                  <td>
+                    <div className="flex min-w-0 items-center gap-2 font-medium">
+                      <Folder size={18} className="shrink-0 text-muted" />
+                      {path ? (
+                        <ProjectNames path={path} library={query.data} inline />
+                      ) : (
+                        <ProjectLabel path={path} library={query.data} />
+                      )}
+                    </div>
+                  </td>
+                  <td className="record-path" title={path}>
+                    {path || "无路径"}
+                  </td>
+                  <td className="tabular-nums">{n} 条</td>
+                  <td>
+                    {path && (
+                      <button
+                        className="record-open after:hidden"
+                        onClick={() => select(path)}
+                      >
+                        知识空间
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       {list.pager}
     </>
   );
@@ -81,11 +130,20 @@ export default function Projects() {
 
 type Names = { chineseName: string; name: string };
 
-/** @function 每行独立保留输入草稿，停止输入 500 毫秒或失焦时提交两个名称
- * @param props 项目原路径和最近一次读取的名称映射
+/** @function 按项目路径独立保留列表或详情的输入草稿，停止输入 500 毫秒或失焦时提交两个名称
+ * @param props 项目原路径、最近一次读取的名称映射和行内模式标记
  * @return 自动保存的名称输入框和本行保存状态
  */
-function ProjectNames({ path, library }: { path: string; library?: Library }) {
+function ProjectNames({
+  path,
+  library,
+  inline,
+}: {
+  path: string;
+  library?: Library;
+  inline?: boolean;
+}) {
+  const [editing, setEditing] = useState(false);
   const client = useQueryClient();
   const [draft, setDraft] = useState<Names | null>(null);
   const values = draft ?? {
@@ -141,15 +199,48 @@ function ProjectNames({ path, library }: { path: string; library?: Library }) {
     job.mutate(draft);
   }
 
+  // 保存失败时保持输入框和草稿，允许在原行重试。
+  if (inline && !editing && !job.isError && !draft)
+    return (
+      <button
+        type="button"
+        className="group flex items-center min-w-0 gap-2 text-left hover:text-accent"
+        aria-label={"编辑项目名称 " + path}
+        title="编辑项目名称"
+        onClick={() => setEditing(true)}
+      >
+        <ProjectLabel path={path} library={library} />
+        <Pencil
+          size={13}
+          className="shrink-0 text-muted group-hover:text-accent"
+          aria-hidden="true"
+        />
+      </button>
+    );
+  const fields: (keyof Names)[] = inline
+    ? ["name", "chineseName"]
+    : ["chineseName", "name"];
   return (
-    <>
-      {(["chineseName", "name"] as const).map((field) => {
+    <div
+      className={
+        inline ? "min-w-0 flex-1 grid gap-1.5 font-normal" : "contents"
+      }
+    >
+      {fields.map((field) => {
         const label = field === "chineseName" ? "中文名称" : "显示名称";
         return (
-          <label key={field} className="grid min-w-0 gap-1 text-xs text-muted">
+          <label
+            key={field}
+            className={
+              inline
+                ? "flex items-center gap-2 text-xs text-muted whitespace-nowrap"
+                : "grid min-w-0 gap-1 text-xs text-muted"
+            }
+          >
             {label}
             <input
               className="field w-full text-ink bg-soft border-transparent hover:border-line focus:bg-surface"
+              autoFocus={inline && field === "name"}
               aria-label={label + " " + path}
               name={field}
               maxLength={60}
@@ -169,12 +260,25 @@ function ProjectNames({ path, library }: { path: string; library?: Library }) {
               }}
               onBlur={flush}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) flush();
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  flush();
+                  if (inline) setEditing(false);
+                }
               }}
             />
           </label>
         );
       })}
+      {inline && (
+        <button
+          type="button"
+          className="inline-flex gap-1 items-center justify-self-end text-xs text-accent min-h-6 hover:underline"
+          onClick={() => setEditing(false)}
+        >
+          <Check size={14} />
+          完成
+        </button>
+      )}
       {job.isPending && (
         <span role="status" className="col-span-full text-xs text-muted">
           正在保存项目名称
@@ -185,6 +289,6 @@ function ProjectNames({ path, library }: { path: string; library?: Library }) {
           {job.error.message}，请按回车重试。
         </p>
       )}
-    </>
+    </div>
   );
 }

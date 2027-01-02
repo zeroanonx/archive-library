@@ -1,4 +1,6 @@
 "use client";
+import { ArrowLeft } from "lucide-react";
+import { useFilteredList } from "@/components/workspace/list-filters";
 import { TaskActions } from "@/components/task-actions";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -25,6 +27,7 @@ const names: Record<string, string> = {
   review: "待复核",
 };
 
+/** *********************************** S 批次记录 **************************************** */
 /** @hooks 清理页与任务中心共享批次轮询，进度变化时刷新候选与阅读版，卸载后停止轮询
  * @return 批次历史查询状态
  */
@@ -60,86 +63,171 @@ export function useCleanupHistory() {
   return query;
 }
 
-/** @function 清理页展示批次进度，领取和取消统一在任务中心处理
- * @return 任务中心入口、逐项回执与撤销操作
+/** @function 批次列表和详情共享轮询结果，返回时保留筛选与页码
+ * @param props 清理页持续订阅的历史查询
+ * @return 每批处理概况或当前批次的回执和操作
  */
-export function CleanupBatches() {
-  const query = useCleanupHistory();
+export function CleanupBatches({
+  query,
+}: {
+  query: ReturnType<typeof useCleanupHistory>;
+}) {
   const job = useAction();
-  if (query.error) return <p role="alert">{query.error.message}</p>;
+  const [selected, select] = useState<string>();
   const rows = query.data?.rows ?? [];
-  if (!rows.length) return null;
+  const list = useFilteredList(rows, {
+    placeholder: "搜索批次、日期或状态",
+    text: (r) => [
+      r.id,
+      r.at,
+      names[r.state],
+      r.kind === "review" ? "AI 复核" : "建议清理",
+    ],
+    fields: {
+      批次类型: (r) => (r.kind === "review" ? "AI 复核" : "建议清理"),
+      处理状态: (r) => names[r.state],
+    },
+  });
+  if (query.error) return <p role="alert">{query.error.message}</p>;
+  if (query.isLoading) return <TaskProgress label="读取批次" />;
+  const r = rows.find((row) => row.id === selected);
+  if (!r)
+    return (
+      <>
+        {list.controls}
+        {list.page.length ? (
+          <div className="record-list">
+            <table aria-label="批次记录">
+              <thead>
+                <tr>
+                  <th className="w-28">批次类型</th>
+                  <th className="w-40">创建时间</th>
+                  <th className="w-24">状态</th>
+                  <th className="w-24">处理进度</th>
+                  <th>处理结果</th>
+                  <th className="w-20 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {list.page.map((row) => (
+                  <tr key={row.id}>
+                    <td className="font-medium">
+                      {row.kind === "review" ? "AI 复核" : "建议清理"}
+                    </td>
+                    <td className="text-muted tabular-nums">{row.at}</td>
+                    <td>
+                      <span
+                        className="file-state"
+                        data-done={row.state === "done"}
+                      >
+                        {names[row.state]}
+                      </span>
+                    </td>
+                    <td className="tabular-nums">
+                      {row.done} / {row.total}
+                    </td>
+                    <td>
+                      <div className="hub-row text-xs text-muted">
+                        {Object.entries(row.counts).map(([k, v]) => (
+                          <span key={k}>
+                            {names[k]} {v}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td>
+                      <button
+                        className="record-open"
+                        onClick={() => select(row.id)}
+                      >
+                        详情
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="hub-empty">
+            {rows.length ? "没有匹配的批次" : "暂无批次记录"}
+          </p>
+        )}
+        {list.pager}
+      </>
+    );
+  const active = !!r.prompt || r.state === "paused";
   return (
-    <div className="space-y-3">
+    <>
+      <div className="hub-row">
+        <button className="act" autoFocus onClick={() => select(undefined)}>
+          <ArrowLeft size={15} />
+          返回批次
+        </button>
+        <h2>{r.kind === "review" ? "AI 复核" : "建议清理"}</h2>
+        <span className="text-muted">{r.at}</span>
+        <span className="file-state" data-done={r.state === "done"}>
+          {names[r.state]}
+        </span>
+        <span>
+          {r.done} / {r.total}
+        </span>
+      </div>
       {job.error && <p role="alert">{job.error.message}</p>}
-      {rows.map((r) => {
-        const active = !!r.prompt || r.state === "paused";
-        return (
-          <details key={r.id} open={active} className="hub-card">
-            <summary className="cursor-pointer">
-              {r.kind === "review" ? "AI 复核" : "建议清理"} · {names[r.state]}{" "}
-              · {r.done}/{r.total} · {r.at}
-            </summary>
-            {active && (
-              <TaskProgress label="批次进度" done={r.done} total={r.total} />
-            )}
-            <div className="hub-row text-sm">
-              {Object.entries(r.counts).map(([k, v]) => (
-                <span key={k}>
-                  {names[k]} {v}
-                </span>
-              ))}
-            </div>
-            {r.prompt && (
-              <TaskActions
-                operation={{ action: "deliver_task", ids: [r.queueId] }}
-              />
-            )}
-            {r.delegatePrompt && (
-              <p>
-                本批次已保存 {r.suggested} 条建议，剩余 {r.total - r.done} 条。
-              </p>
-            )}
-            <div className="hub-row">
-              {!active && r.owned > 0 && (
-                <button
-                  className="act"
-                  disabled={job.isPending}
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        "撤销本批次仍生效的决定？将恢复回收的会话、隐藏段落及本版保留标记的原状态。"
-                      )
-                    )
-                      job.mutate({ action: "cleanup_undo", id: r.id });
-                  }}
-                >
-                  撤销本批次
-                </button>
-              )}
-            </div>
-            <BatchItems
-              suggested={r.suggested}
-              id={r.id}
-              done={r.done}
-              owned={r.owned}
-            />
-          </details>
-        );
-      })}
-    </div>
+      {active && (
+        <TaskProgress label="批次进度" done={r.done} total={r.total} />
+      )}
+      <div className="hub-row">
+        {Object.entries(r.counts).map(([k, v]) => (
+          <span className="hub-pill" key={k}>
+            {names[k]} {v}
+          </span>
+        ))}
+        {r.prompt && (
+          <TaskActions
+            operation={{ action: "deliver_task", ids: [r.queueId] }}
+          />
+        )}
+        {r.delegatePrompt && (
+          <p>
+            本批次已保存 {r.suggested} 条建议，剩余 {r.total - r.done} 条。
+          </p>
+        )}
+        <div className="ml-auto">
+          {!active && r.owned > 0 && (
+            <button
+              className="act"
+              disabled={job.isPending}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    "撤销本批次仍生效的决定？将恢复回收的会话、隐藏段落及本版保留标记的原状态。"
+                  )
+                )
+                  job.mutate({ action: "cleanup_undo", id: r.id });
+              }}
+            >
+              撤销本批次
+            </button>
+          )}
+        </div>
+      </div>
+      <BatchItems key={r.id} {...r} standalone />
+    </>
   );
 }
-
-/** @function 展开批次时按进度读取逐项回执，避免每次轮询拉取全部历史
- * @param props 当前批次、建议数、处理数和仍可撤销的决定数
- * @return 本批次每个编号的处理结果
+/** *********************************** E 批次记录 **************************************** */
+/** *********************************** S 逐项回执 **************************************** */
+/** @function 批次详情直接显示回执，任务中心在展开时才加载
+ * @param props 批次标识、进度、有效决定数和独立展示标记
+ * @return 可搜索和分页的回执表
  */
 export function BatchItems(props: {
   id: string;
   suggested: number;
   done: number;
   owned: number;
+  standalone?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const query = useQuery({
@@ -151,32 +239,74 @@ export function BatchItems(props: {
       props.owned,
     ],
     queryFn: ({ signal }) => read("cleanup-items", { batch: props.id }, signal),
-    enabled: open,
+    enabled: props.standalone || open,
   });
-  return (
+  const list = useFilteredList(query.data?.items ?? [], {
+    placeholder: "搜索会话 ID、原因或处理说明",
+    text: (i) => [i.id, i.reason, i.detail, i.n],
+    fields: {
+      处理结果: (i) => names[i.result ?? "pending"],
+      清理范围: (i) => names[i.scope],
+    },
+  });
+  const content = (
+    <div className="space-y-3">
+      {query.error && <p role="alert">{query.error.message}</p>}
+      {query.isLoading && <TaskProgress label="读取批次" />}
+      {query.data && (
+        <>
+          {list.controls}
+          {list.page.length ? (
+            <div className="record-list">
+              <table aria-label="处理回执">
+                <thead>
+                  <tr>
+                    <th className="w-16">序号</th>
+                    <th className="w-[30%]">会话 ID</th>
+                    <th className="w-24">清理范围</th>
+                    <th>建议与说明</th>
+                    <th className="w-28 text-right">处理结果</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {list.page.map((i) => (
+                    <tr key={i.n}>
+                      <td className="text-muted">#{i.n}</td>
+                      <td className="font-mono text-xs select-all">{i.id}</td>
+                      <td>{names[i.scope]}</td>
+                      <td>
+                        {i.suggestion && <b>{names[i.suggestion]} </b>}
+                        {[i.reason, i.detail].filter(Boolean).join(" · ") ||
+                          (!i.suggestion && "—")}
+                      </td>
+                      <td>
+                        {names[i.result ?? "pending"]}
+                        {i.result &&
+                          ["trash", "partial", "keep"].includes(i.result) &&
+                          !i.owned && (
+                            <small className="block text-muted">已解除</small>
+                          )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="hub-empty">暂无匹配回执</p>
+          )}
+          {list.pager}
+        </>
+      )}
+    </div>
+  );
+  return props.standalone ? (
+    content
+  ) : (
     <details onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>查看全部建议与处理结果</summary>
-      <div className="max-h-64 overflow-auto text-xs">
-        {query.error && <p role="alert">{query.error.message}</p>}
-        {query.isLoading && <TaskProgress label="读取批次" />}
-        {query.data?.items.map((i) => (
-          <p key={i.n} className="py-1 wrap-anywhere">
-            {i.n} · {i.id}{" "}
-            {i.suggestion && (
-              <span>
-                {" "}
-                · 建议{names[i.suggestion]}（{i.reason}）
-              </span>
-            )}{" "}
-            · {names[i.scope]} · {names[i.result ?? "pending"]} {i.detail}{" "}
-            {i.result &&
-            ["trash", "partial", "keep"].includes(i.result) &&
-            !i.owned
-              ? "（已解除）"
-              : ""}
-          </p>
-        ))}
-      </div>
+      {open && content}
     </details>
   );
 }
+/** *********************************** E 逐项回执 **************************************** */

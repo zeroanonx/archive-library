@@ -504,7 +504,7 @@ def search(db, args):
     names = project_names.read(db)
     paths = catalog.project_scope(db, args.project)
     category = getattr(args, "category", "")
-    ids = insights.category_ids(db, category)
+    ids = retrieval.scope_ids(db, args, category)
     words = [w.casefold() for w in args.words]
     hits = []
     for task in db.execute("SELECT * FROM tasks ORDER BY started DESC"):
@@ -513,7 +513,8 @@ def search(db, args):
         if ids is not None:
             if uid not in ids:
                 continue
-            info["category"] = category
+            if category:
+                info["category"] = category
         info["source"] = uid.split(":", 1)[0] if ":" in uid else "codex"
         info["location"] = (
             "ordinal"

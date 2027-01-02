@@ -82,7 +82,9 @@ def query(db, route, params, name):
         )
     if route == "/library":
         projects = db.execute(
-            "SELECT coalesce(project,'') path,count(*) n FROM tasks GROUP BY 1 ORDER BY n DESC,path"
+            f"""SELECT coalesce(t.project,'') path,count(*) n,
+                sum({collection.personal_document(db)}) personal
+                FROM tasks t GROUP BY 1 ORDER BY n DESC,path"""
         )
         clients, pending = sources.connections(db)
         return {

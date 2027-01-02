@@ -10,7 +10,7 @@ import { AnalysisPanel } from "@/components/workspace/analysis-panel";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Management } from "@/components/management/management";
-import { CleanupBatches } from "./batches";
+import { CleanupBatches, useCleanupHistory } from "./batches";
 import { Plan } from "./plan";
 import { sessionTitle } from "@/utils";
 import { read } from "@/api";
@@ -23,6 +23,8 @@ import { Source } from "@/components/workspace/controls";
  * @return 分析覆盖率、人工复核和清理预览、批次及结果列表
  */
 export default function Cleanup() {
+  const history = useCleanupHistory();
+  const [browsing, browse] = useState(false);
   const [tab, setTab] = useState("全部结果");
   const [preview, setPreview] = useState<string>();
   const all = tab !== "待复核" && tab !== "建议清理";
@@ -107,8 +109,26 @@ export default function Cleanup() {
     setTab(name);
     list.reset();
   }
+  const tabs = (
+    <div className="hub-tabs" aria-label="清理视图">
+      <button aria-pressed={!browsing} onClick={() => browse(false)}>
+        分析与清理
+      </button>
+      <button aria-pressed={browsing} onClick={() => browse(true)}>
+        批次记录 {history.data?.rows.length}
+      </button>
+    </div>
+  );
+  if (browsing)
+    return (
+      <>
+        {tabs}
+        <CleanupBatches query={history} />
+      </>
+    );
   return (
     <>
+      {tabs}
       <AnalysisPanel
         kind="cleanup"
         cleanup={{
@@ -136,7 +156,11 @@ export default function Cleanup() {
                 choice.isPending ||
                 candidates.isFetching
               }
-              operation={{ action: "cleanup_begin", kind: "review", snapshot }}
+              operation={{
+                action: "cleanup_begin",
+                kind: "review",
+                snapshot,
+              }}
             />
           </div>
         </section>
@@ -214,7 +238,7 @@ export default function Cleanup() {
           </button>
         </section>
       )}
-      <CleanupBatches />
+
       {tab === "已处理" && (
         <p className="text-xs text-muted">
           这里列出在库会话的人工决定。整条回收记录可在批次详情或回收站查看。

@@ -1,14 +1,19 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
 import { readOriginal } from "@/api";
 
-/** @function 用户展开证据后才读取原件，关闭或切换资料时取消请求并释放本地地址
- * @param props 已入库资料 ID
+/** @function 阅读区直接加载原件，列表点击后加载，关闭或切换资料时取消请求并释放本地地址
+ * @param props 已入库资料 ID、可选的文件名入口和阅读区内嵌模式
  * @return 原件预览和下载入口，仅对图片及纯文本内嵌显示
  */
-export function DocumentOriginal(props: { id: string }) {
+export function DocumentOriginal(props: {
+  id: string;
+  children?: React.ReactNode;
+  inline?: boolean;
+}) {
   const modal = useRef<HTMLDialogElement>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!!props.inline);
   const [file, setFile] = useState<{
     name: string;
     url: string;
@@ -40,17 +45,70 @@ export function DocumentOriginal(props: { id: string }) {
       if (url) URL.revokeObjectURL(url);
     };
   }, [open, props.id]);
+  const preview = error ? (
+    <span role="alert">{error}</span>
+  ) : file ? (
+    file.image ? (
+      // 原图来自已鉴权的本地 Blob，不经过图片优化服务。
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={file.url}
+        alt={file.name}
+        className={
+          props.inline
+            ? "mx-auto max-w-full max-h-full object-contain"
+            : "max-h-[60dvh] mx-auto object-contain"
+        }
+      />
+    ) : (
+      <span className="block whitespace-pre-wrap wrap-anywhere leading-7">
+        {file.text ?? "请下载原件，使用本机应用查看完整格式。"}
+      </span>
+    )
+  ) : (
+    "正在校验原件…"
+  );
+  if (props.inline)
+    return (
+      <div className="h-full text-sm">
+        {file?.image ? (
+          <>
+            <button
+              type="button"
+              aria-label={"放大图片 " + file.name}
+              className="flex w-full h-full items-start justify-center cursor-zoom-in"
+              onClick={() => modal.current?.showModal()}
+            >
+              {preview}
+            </button>
+            <dialog
+              ref={modal}
+              className="lightbox"
+              aria-label={file.name}
+              onClick={() => modal.current?.close()}
+            >
+              <button aria-label="关闭图片">
+                <X />
+              </button>
+              {preview}
+            </dialog>
+          </>
+        ) : (
+          preview
+        )}
+      </div>
+    );
   return (
     <>
       <button
         type="button"
-        className="hub-action"
+        className={props.children ? "file-name" : "hub-action"}
         onClick={() => {
           modal.current?.showModal();
           setOpen(true);
         }}
       >
-        查看原件
+        {props.children ?? "查看原件"}
       </button>
       <dialog
         ref={modal}
@@ -71,29 +129,11 @@ export function DocumentOriginal(props: { id: string }) {
             关闭
           </button>
         </span>
-        {error ? (
-          <span role="alert">{error}</span>
-        ) : file ? (
-          <>
-            {file.image ? (
-              // 原图来自已鉴权的本地 Blob，不经过图片优化服务。
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={file.url}
-                alt={file.name}
-                className="max-h-[60dvh] mx-auto object-contain"
-              />
-            ) : (
-              <span className="block whitespace-pre-wrap">
-                {file.text ?? "请下载原件，使用本机应用查看完整格式。"}
-              </span>
-            )}
-            <a className="act" download={file.name} href={file.url}>
-              下载原件
-            </a>
-          </>
-        ) : (
-          "正在校验原件…"
+        {preview}
+        {file && (
+          <a className="act" download={file.name} href={file.url}>
+            下载原件
+          </a>
         )}
       </dialog>
     </>

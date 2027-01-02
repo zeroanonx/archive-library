@@ -20,13 +20,13 @@
 @layer base {
   :root {
     color-scheme: light;
-    --control-height: 36px;
+    --control-height: 30px;
     --control-gap: 8px;
-    --control-radius: 8px;
+    --control-radius: 6px;
   }
   @media (width < 48rem) {
     :root {
-      --control-height: 42px;
+      --control-height: 38px;
     }
   }
   :root[data-mode="system"] {
@@ -451,7 +451,7 @@
     @apply grid grid-cols-2 sm:grid-cols-4 gap-2;
   }
   .session-commands > button {
-    @apply flex gap-1.5 h-(--control-height) px-2 justify-center items-center rounded-lg bg-soft text-[13px] font-medium whitespace-nowrap hover:bg-wash;
+    @apply flex gap-1.5 h-(--control-height) px-2 justify-center items-center rounded-(--control-radius) bg-soft text-[13px] font-medium whitespace-nowrap hover:bg-wash;
   }
   .session-commands > button svg.ml-auto {
     @apply ml-0 size-3;
@@ -557,7 +557,7 @@
     margin-top: -6px;
   }
   .act {
-    @apply inline-flex items-center justify-center gap-1.5 px-3 min-h-(--control-height) rounded-(--control-radius) bg-soft border border-transparent text-[13px] font-medium shrink-0 hover:bg-wash hover:text-accent;
+    @apply inline-flex items-center justify-center gap-1 px-2.5 min-h-(--control-height) rounded-(--control-radius) bg-soft border border-transparent text-[13px] font-medium shrink-0 hover:bg-wash hover:text-accent;
   }
   .act:not([role="checkbox"]) {
     @apply whitespace-nowrap;
@@ -579,7 +579,7 @@
     @apply bg-red-700 text-white border-red-700 hover:bg-red-800 hover:text-white;
   }
   .field {
-    @apply max-w-full border border-line rounded-(--control-radius) px-3 h-(--control-height) bg-surface text-[13px] enabled:hover:border-muted focus:border-accent focus:ring-2 focus:ring-accent/20;
+    @apply max-w-full border border-line rounded-(--control-radius) px-2.5 h-(--control-height) bg-surface text-[13px] enabled:hover:border-muted focus:border-accent focus:ring-2 focus:ring-accent/20;
   }
   .field:focus-visible {
     outline: none;
@@ -743,7 +743,7 @@
 }
 
 .filter-select {
-  @apply flex w-full min-w-0 items-center gap-(--control-gap) rounded-(--control-radius) border border-line px-3 min-h-(--control-height) bg-surface text-[13px] text-ink hover:border-muted data-[state=open]:border-accent data-[state=open]:ring-2 data-[state=open]:ring-accent/20;
+  @apply flex w-full min-w-0 items-center gap-(--control-gap) rounded-(--control-radius) border border-line px-2.5 min-h-(--control-height) bg-surface text-[13px] text-ink hover:border-muted data-[state=open]:border-accent data-[state=open]:ring-2 data-[state=open]:ring-accent/20;
 }
 .filter-options {
   @apply z-50 flex flex-col rounded-xl border border-line bg-surface p-1.5 text-ink shadow-lg;

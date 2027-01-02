@@ -104,7 +104,11 @@ class Handler(BaseHTTPRequestHandler):
 
             if payload.get("action") == "import_document":
                 payload["action"] = "stage_document"
-            if payload.get("action") in ("claim_tasks", "queue_prompt"):
+            if payload.get("action") == "queue_handoff":
+                result = self.server.queue.transfer(
+                    payload, lambda: manage.execute(self.server.database, payload, progress)
+                )
+            elif payload.get("action") in ("claim_tasks", "queue_prompt"):
                 with closing(sources.readonly(self.server.database)) as db:
                     db.row_factory = sqlite3.Row
                     result = self.server.queue.start(db, payload)

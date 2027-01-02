@@ -59,7 +59,14 @@ function Projects(props: {
 }) {
   const { library, project, choose } = props;
   const [filter, setFilter] = useState("");
-  const projects = library?.projects || [];
+  // 仅在首页合并个人资料，保留项目管理和检索使用的真实路径与完整数量。
+  const paths = library?.projects || [];
+  const personal = paths.reduce((sum, p) => sum + p.personal, 0);
+  const projects = paths
+    .map((p) => ({ path: p.path, n: p.n - p.personal }))
+    .filter((p) => p.n > 0)
+    .sort((a, b) => b.n - a.n);
+  const showPersonal = personal > 0 && "个人库".includes(filter.trim());
   const matches = projects.filter((p) =>
     [
       p.path,
@@ -91,11 +98,11 @@ function Projects(props: {
         <Layers size={17} />
         全部会话
         <span className="ml-auto">
-          {projects.reduce((sum, p) => sum + p.n, 0)}
+          {paths.reduce((sum, p) => sum + p.n, 0)}
         </span>
       </button>
       <div className="mt-4 mb-2 px-5 flex items-center gap-2 text-xs text-muted">
-        项目目录<span>{projects.length}</span>
+        项目目录<span>{projects.length + Number(personal > 0)}</span>
       </div>
       <label className="mx-3 mb-3 flex items-center gap-2 rounded-lg bg-surface px-3 py-2 focus-within:ring-1 ring-accent">
         <Search size={15} />
@@ -109,6 +116,16 @@ function Projects(props: {
         />
       </label>
       <div className="projects min-h-0 flex-1 overflow-y-auto px-3">
+        {showPersonal && (
+          <button
+            className="folder w-full"
+            aria-current={project === "personal"}
+            onClick={() => choose("personal")}
+          >
+            <Library size={16} />
+            个人库<span className="ml-auto">{personal}</span>
+          </button>
+        )}
         {matches.map(({ path, n }) => {
           const selected = project === "/" + path;
           const Icon = selected ? FolderOpen : Folder;
@@ -126,7 +143,7 @@ function Projects(props: {
             </button>
           );
         })}
-        {!matches.length && filter && (
+        {!showPersonal && !matches.length && filter && (
           <p className="px-3 py-4">没有匹配的项目</p>
         )}
       </div>
@@ -190,7 +207,11 @@ export default function Home() {
     queryFn: ({ signal }) =>
       read(
         "sessions",
-        project ? { q: keyword, project: project.slice(1) } : { q: keyword },
+        project === "personal"
+          ? { q: keyword, group: "personal" }
+          : project
+            ? { q: keyword, group: "project", project: project.slice(1) }
+            : { q: keyword },
         signal
       ),
   });
@@ -362,10 +383,12 @@ export default function Home() {
             </dialog>
             <h2
               className="truncate text-lg font-semibold"
-              title={project.slice(1)}
+              title={project === "personal" ? "个人库" : project.slice(1)}
             >
               {keyword ? (
                 "搜索结果"
+              ) : project === "personal" ? (
+                "个人库"
               ) : project ? (
                 <ProjectLabel path={project.slice(1)} library={library.data} />
               ) : (
@@ -589,7 +612,10 @@ export default function Home() {
                     )}
                     <span className="flex items-center gap-2 mt-1 text-xs leading-5 text-muted">
                       <span className="truncate max-w-[40%] shrink-0">
-                        {clientNames.get(clientOf(row.id)) || clientOf(row.id)}
+                        {row.personal
+                          ? "个人库"
+                          : clientNames.get(clientOf(row.id)) ||
+                            clientOf(row.id)}
                       </span>
                       {project && row.branch ? (
                         <>
@@ -599,7 +625,8 @@ export default function Home() {
                           </span>
                         </>
                       ) : (
-                        !project && (
+                        !project &&
+                        !row.personal && (
                           <>
                             <span aria-hidden>·</span>
                             <ProjectLabel

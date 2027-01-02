@@ -33,7 +33,8 @@
 ## 任务中心
 
 - 网页从 `/ai-queue`、`/jobs` 和 `/cleanup-history` 读取领取状态、业务计数与清理批次，按票据指纹合并。顶部入口使用 `/ai-count`。领取队列串行执行，普通任务、上传请求和清理批次分别保存回执。
-- 网页通过 `POST /manage` 发送 `claim_tasks`、`queue_prompt` 或 `cancel_tasks`，使用确认时的指纹列表。取消在同步锁内核对当前票据，撤销对应写入权限后再通知本机执行进程停止。外部宿主进程由其客户端管理。
+- 网页通过 `POST /manage` 发送 `claim_tasks`、`queue_handoff`、`release_handoff` 或 `cancel_tasks`，使用确认时的指纹列表。取消在同步锁内核对当前票据，撤销对应写入权限后再通知本机执行进程停止。外部宿主进程由其客户端管理。
+- 外部交接使用 `queue_handoffs` 保存领取码与票据的指纹、顺序、权限、有效期和领取状态。完整 MCP 的 `archive_next_task(queue=...)` 在同步锁内核对范围和上一项的回执。无参数调用不领取已交接批次。
 - 本机执行使用独立临时会话，只开放当前任务所需的 MCP 工具。执行报告保存在本次服务内存中，最多 50 份。上传暂存区与正式索引分开，确认保存位置后才发布原件与提炼结果。
 
 ## 前端约定
@@ -65,4 +66,6 @@ python3 -B -m unittest discover -s backend/tests
 python3 -B backend/scripts/package_plugin.py
 ```
 
-源码直接读取 frontend/out 和 backend/src。发布脚本把网页和 Python 包分别写进主技能的 web/out 和 scripts/archive_desk，连同 8 个技能、任务模板和插件清单生成 macOS 的 dist/archive-desk.zip 和 Windows 的 dist/archive-desk-windows.zip。解压后可独立使用。复制插件到宿主缓存时使用解压后的插件目录，单独复制源码中的 plugins 目录会缺少运行文件。
+archive_search 的 question、words 和原文读取均可通过 area 限定 sessions、public 或 personal，folder 仅用于 personal 的一级文件夹精确匹配，分页前与分类条件取交集。省略 area 时沿用全库检索。个人库接口 /personal 传 directory 且省略 folder 时按逻辑文件夹和项目路径逐层分页，空串代表顶层，搜索限定当前子树。create_folder 接受可选 parent 路径，完整路径保存在 personal_folders.name，上传仍按 ID 关联。
+
+源码直接读取 frontend/out 和 backend/src。发布脚本把网页和 Python 包分别写进主技能的 web/out 和 scripts/archive_desk，连同 9 个技能、任务模板和插件清单生成 macOS 的 dist/archive-desk.zip 和 Windows 的 dist/archive-desk-windows.zip。解压后可独立使用。复制插件到宿主缓存时使用解压后的插件目录，单独复制源码中的 plugins 目录会缺少运行文件。

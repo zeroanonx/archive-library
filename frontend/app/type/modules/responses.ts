@@ -64,7 +64,12 @@ export type Job = {
   total?: number;
   tokens?: number;
 };
-type QueueItem = { id: string; kind: string; title: string };
+type QueueItem = {
+  id: string;
+  kind: string;
+  title: string;
+  handoff?: "waiting" | "running";
+};
 export type Responses = {
   "ai-count": { count: number; running: boolean };
   "ai-queue": {
@@ -165,12 +170,16 @@ export type Responses = {
   progress: { request?: string; done: number; total: number };
   uploads: {
     rows: {
+      uploadBatch?: string;
+      /** 暂存时间，Unix 秒。 */
+      uploadedAt?: number;
       queueId?: string;
       id: string;
       signature: string;
       project: string;
       title: string;
       waiting: boolean;
+      cancelled: boolean;
       plan: string;
       review?: {
         decision: string;
@@ -192,6 +201,7 @@ export type Responses = {
   };
   "personal-folders": { rows: { id: string; name: string; total: number }[] };
   personal: {
+    directories?: { name: string; total: number }[];
     rows: (Pick<
       Session,
       "id" | "title" | "signature" | "project" | "archived"

@@ -307,8 +307,28 @@ def folders(db):
     }
 
 
-def create_folder(db, name):
-    """在本库写入一级目录。名称只用于显示，引用使用独立 ID。"""
+# 只拼接展示路径，不改写项目字段或原件位置。逻辑文件夹名的每一段都禁止斜杠。
+PERSONAL_PATH = """trim(coalesce((
+    SELECT f.name FROM personal_locations l JOIN personal_folders f ON f.id=l.folder
+    WHERE l.id=t.id),'') || '/' || trim(coalesce(t.project,''),'/'),'/')"""
+
+
+def directory_counts(db):
+    """手建目录可为空，项目目录由当前在库文件推导。相同路径只显示一行。"""
+    counts = {row["name"]: 0 for row in folders(db)["rows"]}
+    for path, count in db.execute(
+        "SELECT "
+        + PERSONAL_PATH
+        + """ AS full_path, count(*)
+        FROM tasks t JOIN document_areas a ON a.id=t.id
+        WHERE a.area='personal' AND t.id LIKE 'documents:%' GROUP BY full_path"""
+    ):
+        counts[path] = count
+    return counts
+
+
+def create_folder(db, name, parent=""):
+    """用完整逻辑路径区分不同父目录下的同名文件夹，上传仍引用原有 ID。"""
     if not isinstance(name, str):
         raise TypeError("请填写文件夹名称")
     name = name.strip()
@@ -321,10 +341,17 @@ def create_folder(db, name):
         or "\\" in name
     ):
         raise ValueError("请输入 1 至 100 字的文件夹名称，不含路径分隔符")
-    if db.execute(
-        "SELECT 1 FROM personal_folders WHERE name=? COLLATE NOCASE", (name,)
-    ).fetchone():
-        raise ValueError("个人库中已有同名文件夹")
+    if not isinstance(parent, str):
+        raise TypeError("请选择父目录")
+    paths = directory_counts(db)
+    if parent and not any(p == parent or p.startswith(parent + "/") for p in paths):
+        raise ValueError("父目录不存在，请刷新后重试")
+    name = parent + "/" + name if parent else name
+    if len(name) > 1024:
+        raise ValueError("文件夹路径不能超过 1024 字")
+    key = name.casefold()
+    if any(p.casefold() == key or p.casefold().startswith(key + "/") for p in paths):
+        raise ValueError("当前目录中已有同名文件夹")
     uid = uuid.uuid4().hex
     with db:
         db.execute("INSERT INTO personal_folders VALUES(?,?)", (uid, name))
@@ -357,6 +384,40 @@ def personal(db, params):
             values = (*values, folder)
         elif folder:
             return {"rows": [], "total": 0}
+    directories = []
+    if area == "personal" and "directory" in params:
+        directory = params["directory"].strip("/")
+        prefix = directory + "/" if directory else ""
+        # 指定文件夹 ID 的旧调用保留相对路径语义，列表从个人库顶层统一浏览。
+        tree = "folder" not in params and catalog.exists(db, "personal_folders")
+        path_sql = PERSONAL_PATH if tree else "trim(coalesce(t.project,''),'/')"
+        if not q:
+            paths = (
+                directory_counts(db).items()
+                if tree
+                else db.execute(
+                    "SELECT " + path_sql + ",count(*)" + clause + " GROUP BY t.project",
+                    values,
+                )
+            )
+            counts = {}
+            for path, count in paths:
+                if path.startswith(prefix):
+                    name = path[len(prefix) :].split("/", 1)[0]
+                    if name:
+                        counts[name] = counts.get(name, 0) + count
+            directories = [
+                {"name": name, "total": counts[name]}
+                for name in sorted(counts, key=str.casefold)
+            ]
+            clause += " AND " + path_sql + "=?"
+            values = (*values, directory)
+        elif tree and directory:
+            clause += f" AND ({path_sql}=? OR instr({path_sql},?)=1)"
+            values = (*values, directory, prefix)
+    page = directories[offset : offset + limit]
+    offset = max(0, offset - len(directories))
+    limit -= len(page)
     rows = []
     for r in db.execute(
         f"""SELECT t.id,t.signature,t.title,t.project,t.archived,i.ai IS NOT NULL extracted,
@@ -375,7 +436,9 @@ def personal(db, params):
         )
     return {
         "rows": rows,
-        "total": db.execute("SELECT count(*)" + clause, values).fetchone()[0],
+        **({"directories": page} if "directory" in params else {}),
+        "total": len(directories)
+        + db.execute("SELECT count(*)" + clause, values).fetchone()[0],
     }
 
 

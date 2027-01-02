@@ -74,6 +74,7 @@ export function TaskActions(props: {
 }) {
   const client = useQueryClient();
   const notify = useToast();
+  const existing = props.operation.action === "deliver_task";
   const job = useMutation({
     retry: false,
     mutationFn: ({
@@ -103,28 +104,32 @@ export function TaskActions(props: {
     },
   });
   return (
-    <span className="inline-flex flex-wrap items-center gap-2">
+    <span className="task-actions">
       <button
         type="button"
-        className="act primary"
+        className="hub-action"
+        title={existing ? "转交任务中心，保留已有进度" : "提交任务中心"}
+        aria-label={existing ? "转交任务中心" : "提交任务中心"}
         disabled={job.isPending || props.disabled}
         onClick={(e) =>
           job.mutate({ delivery: "queue", button: e.currentTarget })
         }
       >
         <Send size={14} />
-        提交任务中心
+        {existing ? "转交任务中心" : "提交任务"}
       </button>
       <button
         type="button"
-        className="act"
+        className="hub-action"
+        title="复制指令"
+        aria-label="复制指令"
         disabled={job.isPending || props.disabled}
         onClick={(e) =>
           job.mutate({ delivery: "copy", button: e.currentTarget })
         }
       >
         <Copy size={14} />
-        复制指令
+        <span className="sr-only">复制指令</span>
       </button>
       {job.error && <span role="alert">{job.error.message}</span>}
     </span>

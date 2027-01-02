@@ -26,13 +26,14 @@ export function Toggle(props: {
   );
 }
 /** @function 同标签页定位原始记录，避免把会话 ID 加入浏览历史
- * @param props 指向已收录的完整 ID、可选证据行及链接文案
+ * @param props 指向已收录的完整 ID、可选证据行、链接文案及是否已单独展示预览入口
  * @return 阅读定位按钮和上传资料的原件入口
  */
 export function Source(props: {
   id: string;
   line?: number | null;
   label?: string;
+  separatePreview?: boolean;
 }) {
   return (
     <>
@@ -47,7 +48,9 @@ export function Source(props: {
       >
         {props.label || "查看原文"}
       </button>
-      {props.id.startsWith("documents:") && <DocumentOriginal id={props.id} />}
+      {!props.separatePreview && props.id.startsWith("documents:") && (
+        <DocumentOriginal id={props.id} />
+      )}
     </>
   );
 }

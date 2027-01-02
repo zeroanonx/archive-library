@@ -39,6 +39,18 @@ def assemble(root: Path, destination: Path, *, windows: bool = os.name == "nt"):
 
     for name in (".codex-plugin/plugin.json", "plugin.json", "assets/archive.svg"):
         copy(plugin / name, destination / name)
+    # 离线包保留 README 的相对链接，手册和截图与插件一起更新。
+    for name in (
+        "guide.md",
+        "home.png",
+        "explore.png",
+        "jobs.png",
+        "upload.png",
+        "cleanup.png",
+    ):
+        source = plugin / "docs" / name
+        if source.is_file():
+            copy(source, destination / "docs" / name)
     # Source manifests point into backend/bin. Published manifests stay inside the plugin.
     for name in (".mcp.json", "mcp.json"):
         source = plugin / name
@@ -55,6 +67,8 @@ def assemble(root: Path, destination: Path, *, windows: bool = os.name == "nt"):
             json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
         )
     for source in plugin.glob("skills/archive-*/SKILL.md"):
+        copy(source, destination / source.relative_to(plugin))
+    for source in plugin.glob("skills/archive-*/agents/openai.yaml"):
         copy(source, destination / source.relative_to(plugin))
     for name in ("references/tasks.json", "references/annotation.md"):
         copy(plugin / SKILL / name, skill / name)

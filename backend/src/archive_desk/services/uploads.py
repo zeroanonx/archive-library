@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -35,6 +36,9 @@ def storage(directory, *, create=False):
             db.execute(
                 "CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY,ticket TEXT UNIQUE,expires INTEGER)"
             )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS upload_groups(id TEXT PRIMARY KEY, batch TEXT NOT NULL, created INTEGER NOT NULL)"
+            )
         yield db
 
 
@@ -43,6 +47,13 @@ def listing(directory, params):
     with storage(directory) as db:
         if db is None:
             return {"rows": []}
+        # 旧暂存库首次只读时没有分组表，不根据时间或项目猜测上传边界。
+        groups = {}
+        if catalog.exists(db, "upload_groups"):
+            groups = {
+                r["id"]: (r["batch"], r["created"])
+                for r in db.execute("SELECT * FROM upload_groups")
+            }
         rows = []
         for r in db.execute(
             """SELECT t.id,t.title,t.project,t.signature,i.ai,i.cleanup,r.expires,r.ticket
@@ -52,7 +63,12 @@ def listing(directory, params):
             (q, q, q, q),
         ):
             item = dict(r)
-            item["waiting"] = (item.pop("expires") or 0) > time.time()
+            if r["id"] in groups:
+                item["uploadBatch"], item["uploadedAt"] = groups[r["id"]]
+            # 0 表示主动取消，正时间戳自然过期仍可参加下一次普通批量处理。
+            expires = item.pop("expires")
+            item["cancelled"] = expires == 0
+            item["waiting"] = (expires or 0) > time.time()
             ticket = item.pop("ticket")
             if item["waiting"]:
                 item["queueId"] = hashlib.sha256(ticket.encode()).hexdigest()
@@ -91,24 +107,52 @@ def run(main, directory, body):
     root = directory / ".uploads"
     with storage(directory, create=True) as db:
         if action == "upload_batch":
-            with db:
-                count = 0
-                for r in db.execute(
-                    "SELECT t.id FROM tasks t JOIN insights i USING(id,signature) WHERE i.ai IS NULL AND NOT EXISTS(SELECT 1 FROM requests r WHERE r.id=t.id AND expires>?)",
-                    (time.time(),),
+            retry = body.get("retryCancelled", False)
+            if type(retry) is not bool:
+                raise ValueError("请明确是否重新处理已取消的文件")
+            # 先固定所选分组，再替换请求，避免遍历期间修改同一张表。
+            now = int(time.time())
+            rows = db.execute(
+                """SELECT t.id FROM tasks t JOIN insights i USING(id,signature)
+                   LEFT JOIN requests r ON r.id=t.id
+                   WHERE (? AND r.expires=0) OR
+                         (NOT ? AND i.ai IS NULL AND (r.expires IS NULL OR r.expires BETWEEN 1 AND ?))
+                   ORDER BY t.rowid""",
+                (retry, retry, now),
+            ).fetchall()
+            # 指定文件时只处理当前批次里仍符合状态条件的项。旧调用不传 ids。
+            if "ids" in body:
+                ids = body["ids"]
+                if not isinstance(ids, list) or not all(
+                    isinstance(i, str) for i in ids
                 ):
-                    db.execute(
-                        "REPLACE INTO requests VALUES(?,?,?)",
-                        (r[0], secrets.token_hex(16), int(time.time()) + 86400),
-                    )
-                    count += 1
+                    raise ValueError("上传范围无效")
+                selected = set(ids)
+                rows = [r for r in rows if r[0] in selected]
+            with db:
+                db.executemany(
+                    "REPLACE INTO requests VALUES(?,?,?)",
+                    [(r[0], secrets.token_hex(16), now + 86400) for r in rows],
+                )
+            count = len(rows)
             return {"message": f"已将 {count} 份文件加入 AI 任务中心，请前往领取"}
         if action in ("stage_document", "write_document"):
+            batch = body.get("uploadBatch")
+            if batch is not None and (
+                not isinstance(batch, str) or not re.fullmatch("[a-f0-9]{32}", batch)
+            ):
+                raise ValueError("上传批次无效")
             result = (
                 documents.upload(db, root, body)
                 if action == "stage_document"
                 else documents.write_document(db, root, body)
             )
+            if batch:
+                with db:
+                    db.execute(
+                        "INSERT INTO upload_groups VALUES(?,?,?)",
+                        (result["id"], batch, int(time.time())),
+                    )
             return {**result, "message": "已加入待处理区，尚未入库"}
         if action in ("upload_read", "upload_result"):
             row = db.execute(
@@ -189,7 +233,10 @@ def run(main, directory, body):
         documents.original(db, root, uid)
         if action == "upload_cancel":
             with db:
-                db.execute("DELETE FROM requests WHERE id=?", (uid,))
+                db.execute(
+                    "UPDATE requests SET expires=0 WHERE id=? AND expires>?",
+                    (uid, time.time()),
+                )
             return {"message": "已停止本次 AI 处理"}
         if action == "upload_publish":
             area = body.get("area")
@@ -283,7 +330,14 @@ def run(main, directory, body):
         with db:
             if action == "upload_discard":
                 db.execute("INSERT OR IGNORE INTO dismissed VALUES(?)", (uid,))
-            for table in ("requests", "entries", "insights", "tasks", "document_areas"):
+            for table in (
+                "requests",
+                "entries",
+                "insights",
+                "tasks",
+                "document_areas",
+                "upload_groups",
+            ):
                 db.execute(f"DELETE FROM {table} WHERE id=?", (uid,))
             db.execute("DELETE FROM search_fields WHERE id=?", (uid,))
             db.execute("DELETE FROM turns WHERE uid=?", (uid,))

@@ -18,6 +18,15 @@ from archive_desk.mcp.schemas import FILTERS, TOOLS, obj
 from archive_desk.services import ai_queue
 
 FIELDS = {
+    "area": {
+        "type": "string",
+        "enum": ["sessions", "public", "personal"],
+        "description": "历史会话、知识库公共资料或个人库，省略则检索全部。",
+    },
+    "folder": {
+        "type": "string",
+        "description": "个人库一级文件夹完整名称，仅搭配 area=personal。",
+    },
     "filters": {
         **obj({}, FILTERS),
         "description": "独立综合检索模式，只传 filters。q 为检索词，field 为标题、项目、摘要、结论、标签、文件、知识、提问、回答、补丁、接口、错误、符号、工单、链接、附件、图片文字或提交。多个分类、标签或客户端用 | 分隔。vector 为本地词项向量。",
@@ -72,6 +81,8 @@ def query(args):
             db.row_factory = sqlite3.Row
             return mcp_tools.explore.search(db, args["filters"])
     opts = {
+        "area": "",
+        "folder": "",
         "category": "",
         "question": "",
         "stage": "summary",
@@ -95,6 +106,15 @@ def query(args):
         any(
             type(opts[k]) is not int or opts[k] < 0
             for k in ("line", "turn", "offset", "skip", "result_skip", "excerpts")
+        )
+        or ("area" in args and opts["area"] not in ("sessions", "public", "personal"))
+        or (
+            "folder" in args
+            and (
+                opts["area"] != "personal"
+                or not isinstance(opts["folder"], str)
+                or not opts["folder"].strip()
+            )
         )
         or type(opts["recent"]) is not bool
         or opts["stage"] not in ("summary", "evidence")
@@ -190,7 +210,7 @@ def handle(req, *, full=False, scope=None):
             if version in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
             else "2025-11-25",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "archive-desk", "version": "1.7.0"},
+            "serverInfo": {"name": "archive-desk", "version": "1.8.0"},
         }
         if full:
             result["instructions"] = (

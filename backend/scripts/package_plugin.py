@@ -42,7 +42,9 @@ def verify(archive, windows):
         bundle.extractall(base)
         skill = base / SKILL
         if (
-            len(list(skill.parent.glob("archive-*/SKILL.md"))) != 8
+            len(list(skill.parent.glob("archive-*/SKILL.md"))) != 9
+            or not (skill.parent / "archive-ask/SKILL.md").is_file()
+            or not (skill.parent / "archive-ask/agents/openai.yaml").is_file()
             or not (base / PLUGIN / ".mcp.json").is_file()
         ):
             raise ValueError("插件清单或技能缺失")

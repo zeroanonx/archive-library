@@ -5,9 +5,10 @@ export type Library = {
   name: string;
   chineseNames?: Record<string, string>;
   names?: Record<string, string>;
-  projects: { path: string; n: number }[];
+  projects: { path: string; n: number; personal: number }[];
 };
 export type Session = {
+  personal?: boolean;
   aiTitle?: string;
   alias: string | null;
   pinned: number;
@@ -62,7 +63,10 @@ export type Overview = {
 type SourceChildren = Record<string, [string, string, number | null][]>;
 export type Operation = {
   delivery?: "copy" | "queue";
+  uploadBatch?: string;
+  retryCancelled?: boolean;
   delegate?: boolean;
+  transfer?: boolean;
   children?: SourceChildren;
   snapshot?: string;
   area?: "personal" | "public";
@@ -107,6 +111,7 @@ export type Operation = {
   request?: string;
   keep?: number;
   folder?: string;
+  parent?: string;
   candidate?: boolean;
   redact?: boolean;
   mode?: string;

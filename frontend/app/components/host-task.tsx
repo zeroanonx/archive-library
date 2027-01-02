@@ -1,4 +1,5 @@
 "use client";
+import { SingleChoice } from "@/components/workspace/options";
 import { TaskActions } from "@/components/task-actions";
 import { useAction } from "@/hooks";
 import { Source } from "@/components/workspace/controls";
@@ -45,12 +46,13 @@ export function HostTask(props: {
   completed?: boolean;
   /** 分析面板已展示任务名称、运行状态和进度，保留创建入口。 */
   progressInParent?: boolean;
-  /** 清理页始终展示两个分析入口，空库时禁用。 */
+  /** 清理页按所选范围复用交接入口，空库时禁用。 */
   cleanupTotal?: number;
   rows?: Pick<Session, "id" | "signature">[];
 }) {
   const { kind } = props;
   const decide = useAction();
+  const [analysisMode, setAnalysisMode] = useState("incremental");
   const [draft, setDraft] = useState(false);
   const canDraft = kind === "ask";
   const [question, setQuestion] = useState(props.initialQuestion || "");
@@ -127,17 +129,23 @@ export function HostTask(props: {
       {cleanup && canBegin && (
         <div className="space-y-2">
           <div className="hub-row">
-            <b>增量分析</b>
-            <TaskActions
-              operation={request}
-              disabled={!latest || props.completed}
+            <SingleChoice
+              title="分析范围"
+              value={analysisMode}
+              change={setAnalysisMode}
+              options={[
+                { value: "incremental", label: "增量分析" },
+                { value: "full", label: "全量重新分析" },
+              ]}
             />
-          </div>
-          <div className="hub-row">
-            <b>全量重新分析</b>
             <TaskActions
-              operation={{ ...request, full: true }}
-              disabled={!latest || !props.cleanupTotal}
+              operation={{ ...request, full: analysisMode === "full" }}
+              disabled={
+                !latest ||
+                (analysisMode === "full"
+                  ? !props.cleanupTotal
+                  : props.completed)
+              }
             />
           </div>
           <p className="text-xs text-muted">

@@ -5,15 +5,14 @@ import { Folder, FolderPlus } from "lucide-react";
 import { read } from "@/api";
 import { useAction } from "@/hooks";
 
-/** @function 在个人库浏览和上传保存时复用文件夹列表，创建后选中新目录
- * @param props 当前目录、切换回调、禁用状态、可选搜索栏及保存弹窗的操作，空 ID 对应根目录
+/** @function 上传保存时选择个人库目录，创建后选中新目录
+ * @param props 当前目录、切换回调、禁用状态、保存弹窗的操作，空 ID 对应根目录
  * @return 文件夹选择及新建表单
  */
 export function PersonalFolders(props: {
   value: string;
   select: (id: string) => void;
   disabled?: boolean;
-  search?: React.ReactNode;
   confirm?: () => void;
   cancel?: () => void;
 }) {
@@ -55,7 +54,6 @@ export function PersonalFolders(props: {
         ))}
       </fieldset>
       <div className="hub-row">
-        {props.search}
         <button
           type="button"
           className="act ml-auto"

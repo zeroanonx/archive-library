@@ -110,7 +110,8 @@ register(
 )
 register(
     "next_task",
-    "仅在用户要求接手网页任务时领取已明确交接的待处理任务。返回空时停止，禁止擅自开始其他任务。",
+    "仅在用户明确要求时领取网页任务。指令含 queue 时每次必须原样传入，按 instruction 串行处理，核实回执后再领取，finished 或 blocked 时停止。禁止扩大范围。",
+    optional={"queue": TEXT},
     write=True,
 )
 register(

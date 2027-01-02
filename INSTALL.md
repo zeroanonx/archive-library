@@ -19,7 +19,7 @@
 
 ## 添加对话入口
 
-对支持本机 stdio MCP 的客户端，先检查是否已经载入 Archive Desk 工具。插件安装包保留根目录 mcp.json、.mcp.json 及 .codex-plugin/plugin.json。按[统一 MCP 接入](README.md#统一-mcp-接入)配置当前 Python 及 mcp_server.py 绝对路径。按默认安装提示词配置完整管理模式，启动参数包含 `--full`。用户明确只需检索时保持只读。不要擅自扩大已有只读授权。用 `initialize` 和 `tools/list` 核对实际能力。
+对支持本机 stdio MCP 的客户端，先检查是否已经载入 Archive Desk 工具。插件安装包保留根目录 mcp.json、.mcp.json 及 .codex-plugin/plugin.json。按[统一 MCP 接入](plugins/archive-desk/docs/guide.md#统一-mcp-接入)配置当前 Python 及 mcp_server.py 绝对路径。按默认安装提示词配置完整管理模式，启动参数包含 `--full`。用户明确只需检索时保持只读。不要擅自扩大已有只读授权。用 `initialize` 和 `tools/list` 核对实际能力。
 
 - 完整模式调用 `archive_info` 检查配置，确认工具列表包含 `archive_setup`、`archive_sessions`、`archive_sync`、`archive_cleanup_page`、`archive_cleanup_apply` 和 `archive_upload_read`。若升级后仍缺少工具，请核对 MCP 启动路径并重启客户端。验收时无需执行写操作。
 - 需要网页本机领取时，确认 Codex CLI 已安装并登录。打开「AI 领取任务」核对队列即可，不要为验收领取或取消用户任务。未安装 CLI 时仍可复制指令交给外部宿主。
@@ -29,7 +29,7 @@
 
 - Codex 先检查 `codex plugin --help` 和 `codex plugin marketplace list`。用包含 `.agents/plugins/marketplace.json` 和完整运行文件的离线包解压根目录添加本地市场，然后执行 `codex plugin add archive-desk@archive-library`。已有同名市场先核对来源，不覆盖已有安装。也可直接将完整源码中的 MCP 入口和技能路径配置给使用中的 AI 客户端。
 
-- 其他客户端优先使用其已配置的用户级技能目录。常见位置如下，均相对当前用户主目录。将随包的 `skills/archive-*` 八个目录分别按原名链接或复制到技能目录，每个目录直接包含 `SKILL.md`。共用入口目录下的 `mcp_server.py --full`，不要重复启动八个服务。主技能 `archive-desk` 需完整复制，保留 `assets/clients/` 下的图标和许可文件。确认主技能下直接存在 `SKILL.md` 和 `scripts/desk.py`，不要覆盖已有同名安装。
+- 其他客户端优先使用其已配置的用户级技能目录。常见位置如下，均相对当前用户主目录。将随包的 `skills/archive-*` 九个目录分别按原名链接或复制到技能目录，每个目录直接包含 `SKILL.md`，保留 `archive-ask/agents/openai.yaml` 中的提问提示词。共用入口目录下的 `mcp_server.py --full`，不要重复启动九个服务。主技能 `archive-desk` 需完整复制，保留 `assets/clients/` 下的图标和许可文件。确认主技能下直接存在 `SKILL.md` 和 `scripts/desk.py`，不要覆盖已有同名安装。
 
 | 客户端 | 技能目录 |
 | --- | --- |
@@ -39,7 +39,7 @@
 | OpenCode | `.config/opencode/skills` |
 | WorkBuddy | `.workbuddy-ai/skills` |
 
-WorkBuddy 需要上传时，逐个上传技能，专项包根级保留各自的 `SKILL.md`。主技能打包根级 `SKILL.md`、`references/`、`scripts/*.py`、`scripts/archive_desk/`、`scripts/archive-desk` 和 `scripts/archive-desk.cmd`，需要网页时附带上文的静态文件。只打包程序，排除个人配置、数据库和会话。若客户端要求用户手动上传，提供包的位置和「技能 → 添加技能 → 上传技能」入口。仅需检索的客户端可按 [只读 MCP 说明](README.md#配置只读-mcp) 配置。
+WorkBuddy 需要上传时，逐个上传技能，专项包根级保留各自的 `SKILL.md`。主技能打包根级 `SKILL.md`、`references/`、`scripts/*.py`、`scripts/archive_desk/`、`scripts/archive-desk` 和 `scripts/archive-desk.cmd`，需要网页时附带上文的静态文件。只打包程序，排除个人配置、数据库和会话。若客户端要求用户手动上传，提供包的位置和「技能 → 添加技能 → 上传技能」入口。仅需检索的客户端可按 [只读 MCP 说明](plugins/archive-desk/docs/guide.md#配置只读-mcp) 配置。
 
 ## 建库和验收
 

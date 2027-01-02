@@ -22,6 +22,9 @@ def schema(db):
         CREATE UNIQUE INDEX IF NOT EXISTS bin_line ON bin_entries(id,line);
         CREATE TABLE IF NOT EXISTS labels(id TEXT PRIMARY KEY, alias TEXT, starred INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS reading_plans(id TEXT,signature TEXT,plan TEXT,mode TEXT,positions TEXT,PRIMARY KEY(id,signature));
+        CREATE TABLE IF NOT EXISTS queue_handoffs(
+            uid TEXT PRIMARY KEY,batch TEXT,position INTEGER,kind TEXT,
+            delegate INTEGER,expires REAL,claimed INTEGER);
         CREATE TABLE IF NOT EXISTS cleanup_batches(batch TEXT PRIMARY KEY,ticket TEXT UNIQUE,kind TEXT,created INTEGER,state TEXT);
         CREATE TABLE IF NOT EXISTS cleanup_items(batch TEXT,n INTEGER,id TEXT,signature TEXT,stamp TEXT,scope TEXT,result TEXT,detail TEXT,owned INTEGER DEFAULT 0,PRIMARY KEY(batch,n));
         CREATE INDEX IF NOT EXISTS cleanup_item_id ON cleanup_items(id,owned);

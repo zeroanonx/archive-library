@@ -1,4 +1,6 @@
 "use client";
+import { useState } from "react";
+import { SingleChoice } from "@/components/workspace/options";
 import { useFilteredList } from "@/components/workspace/list-filters";
 import Metrics from "@/view/metrics";
 import { TaskProgress } from "@/components/ui/task-progress";
@@ -13,6 +15,7 @@ import { Source } from "@/components/workspace/controls";
  * @return 可过滤的检查结果，检查本身不更改记录
  */
 export default function Diagnostics() {
+  const [mode, setMode] = useState("incremental");
   const scan = useMutation({
     mutationFn: ({
       route,
@@ -34,10 +37,22 @@ export default function Diagnostics() {
   });
   return (
     <>
-      <p className="text-muted">
-        默认增量检查，复用已检查版本的结果。来源状态和本地图片路径会重新核实。
-      </p>
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="hub-row">
+        <SingleChoice
+          title="检查范围"
+          value={mode}
+          change={setMode}
+          options={[
+            { value: "incremental", label: "增量检查" },
+            { value: "full", label: "全量重查" },
+          ]}
+        />
+        <span className="text-xs text-muted">
+          {mode === "full" ? "重新检查全部版本。" : "复用已检查版本的结果。"}
+          来源状态和本地图片路径会重新核实。
+        </span>
+      </div>
+      <div className="grid gap-4 xl:grid-cols-2">
         {(
           [
             [
@@ -58,27 +73,20 @@ export default function Diagnostics() {
         ).map(([route, Icon, title, description, label]) => (
           <section key={route} className="hub-card flex flex-col">
             <div className="space-y-2">
-              <h2 className="flex items-center gap-2 mr-auto">
-                <Icon size={17} />
-                {title}
-              </h2>
+              <div className="hub-row justify-between">
+                <h2 className="flex items-center gap-2">
+                  <Icon size={17} />
+                  {title}
+                </h2>
+                <button
+                  className="act"
+                  disabled={scan.isPending}
+                  onClick={() => scan.mutate({ route, full: mode === "full" })}
+                >
+                  {mode === "full" ? "全量重查" : label}
+                </button>
+              </div>
               <p className="text-muted">{description}</p>
-            </div>
-            <div className="hub-row">
-              <button
-                className="act primary"
-                disabled={scan.isPending}
-                onClick={() => scan.mutate({ route })}
-              >
-                {label}
-              </button>
-              <button
-                className="act"
-                disabled={scan.isPending}
-                onClick={() => scan.mutate({ route, full: true })}
-              >
-                全量重查
-              </button>
             </div>
             <div className="border-t border-line pt-3 mt-auto">
               <HostTask kind={route} />

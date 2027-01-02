@@ -257,10 +257,40 @@ def code_neighbors(db, lexical):
     return neighbors
 
 
+def scope_ids(db, args, category):
+    """在排序分页前限定来源。未标记归属的旧资料属于公共区。"""
+    ids = insights.category_ids(db, category)
+    area = getattr(args, "area", "")
+    if not area:
+        return ids
+    folder = getattr(args, "folder", "")
+    values = ()
+    if area == "sessions":
+        sql = "SELECT id FROM tasks WHERE id NOT LIKE 'documents:%'"
+    else:
+        sql = "SELECT id FROM tasks WHERE id LIKE 'documents:%'"
+        if catalog.exists(db, "document_areas"):
+            sql += " AND coalesce((SELECT area FROM document_areas WHERE id=tasks.id),'public')=?"
+            values = (area,)
+        elif area == "personal":
+            return set()
+        if folder:
+            if not all(
+                catalog.exists(db, t)
+                for t in ("personal_locations", "personal_folders")
+            ):
+                return set()
+            sql += """ AND id IN (SELECT l.id FROM personal_locations l
+                JOIN personal_folders f ON f.id=l.folder WHERE f.name=?)"""
+            values += (folder,)
+    selected = {row[0] for row in db.execute(sql, values)}
+    return selected if ids is None else selected & ids
+
+
 def candidates(db, terms, project, args, paths):
     # Only generated tokens reach MATCH. Raw questions never become FTS syntax.
     category = getattr(args, "category", "")
-    ids = insights.category_ids(db, category)
+    ids = scope_ids(db, args, category)
     match = " OR ".join(f'"{t}"' for t in sorted(terms))
     sql = """SELECT t.*, r.first,r.last,r.time,r.request,r.summary, turn_terms.terms
              FROM turn_terms JOIN turns r ON r.rowid=turn_terms.rowid

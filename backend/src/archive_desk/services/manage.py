@@ -525,19 +525,33 @@ def execute(path, body, progress=None):
                     else "已停止目录同步，已入库内容保留"
                 }
             if action == "create_folder":
-                return documents.create_folder(db, body.get("name"))
+                return documents.create_folder(
+                    db, body.get("name"), body.get("parent", "")
+                )
             if action == "edit_text":
                 return {
                     "message": "已读取文件",
                     "text": documents.edit_text(db, path.parent, body.get("previous")),
                 }
+            if action == "release_handoff":
+                with db:
+                    if not db.execute(
+                        "DELETE FROM queue_handoffs WHERE uid=? AND claimed=0",
+                        (body["id"],),
+                    ).rowcount:
+                        raise ValueError("该任务已被领取或状态已变化，请刷新")
+                return {"message": "已撤回交接，任务重新排队"}
+            if action == "queue_handoff":
+                return ai_queue.handoff(db, path, body)
             if action == "next_task":
+                if "queue" in body:
+                    return ai_queue.take_next(db, path, body["queue"])
                 try:
                     guard = ai_queue.queue_lock()
                 except BlockingIOError:
                     return {"message": "本机 AI 正在处理队列，请勿重复领取"}
                 with guard:
-                    hidden = ai_queue.copied(db)
+                    hidden = ai_queue.copied(db) | ai_queue.reservations(db).keys()
                     pending = uploads.next_upload(path.parent, hidden)
                     if pending:
                         return pending
@@ -585,7 +599,16 @@ def execute(path, body, progress=None):
             if action == "cancel_tasks":
                 return ai_queue.cancel(db, path, body.get("ids"))
             if action == "job_control":
-                return host_tasks.control(path, body)
+                result = host_tasks.control(path, body)
+                if body["mode"] == "resume":
+                    # 恢复沿用旧票据，允许原队列再次领取暂停的断点。
+                    task = host_tasks.read(path, body["kind"])
+                    with db:
+                        db.execute(
+                            "UPDATE queue_handoffs SET claimed=0 WHERE uid=?",
+                            (ai_queue.fingerprint(task["ticket"]),),
+                        )
+                return result
             if action == "merge_cards":
                 catalog.schema(db)
                 return catalog.merge(db, body)
