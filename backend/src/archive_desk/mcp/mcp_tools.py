@@ -69,6 +69,8 @@ def page(rows, args):
 
 
 def read(db, path, config, key, args):
+    if key == "token_usage":
+        return host_tasks.token_usage(path, args["kind"], args["ticket"])
     if key == "cleanup_page":
         db.execute("BEGIN")
         return cleanup_batches.page(db, **args)
@@ -445,6 +447,7 @@ def call(name, arguments):
         "overview",
         "preflight",
         "dashboard",
+        "token_usage",
         "health",
         "insights",
         "sessions",

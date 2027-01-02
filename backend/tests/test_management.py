@@ -1091,6 +1091,26 @@ class ManagementTest(unittest.TestCase):
         args = {"kind": "projects", "ticket": ticket, "report": "核对"}
         self.act("feedback", state="running", **args)
         self.assertNotIn("done", host_tasks.public_task(self.db, self.path, "projects"))
+        self.assertFalse(host_tasks.token_usage(self.path, "projects", ticket)["available"])
+        usage = {"input_tokens": 120, "output_tokens": 30, "total_tokens": 150}
+        mcp_tools.call(
+            "archive_feedback", dict(args, state="running", usage=usage)
+        )
+        self.assertEqual(
+            mcp_tools.call(
+                "archive_token_usage", {"kind": "projects", "ticket": ticket}
+            ),
+            {"available": True, **usage, "source": "host_reported"},
+        )
+        with self.assertRaises(ValueError):
+            mcp_tools.call(
+                "archive_feedback",
+                dict(
+                    args,
+                    state="running",
+                    usage={"input_tokens": 100, "output_tokens": 30},
+                ),
+            )
         for counts in (
             {"done": 1},
             {"total": 2},

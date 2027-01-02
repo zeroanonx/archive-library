@@ -263,6 +263,8 @@ def _prepare(
     else:
         prompt += """
 默认增量处理，仅核查本次范围内新增、版本变化或尚未完成的内容。保留本任务已完成版本的结果。已有结果仅作对照，不重复提交。无增量时报告本次无新增并结束。仅在我明确要求全量重做时才可重新处理已完成版本，不得自行切换为全量。"""
+    if kind == "ask":
+        prompt += "\n若运行环境提供本任务截至当前的真实累计模型用量，在每次 archive_feedback 中附 usage={input_tokens,output_tokens,total_tokens}；total_tokens 必须等于输入与输出之和。没有可核验 usage 时省略该字段，不按字符数估算。"
     if kind == "selection" and not full:
         if not rows:
             raise ValueError("请先选择会话")
@@ -601,6 +603,21 @@ def feedback(db, path, body):
         )
     if state == "done" and old.get("failures"):
         raise ValueError("本次存在失败项，请回传 failed 后单独重试")
+    if "usage" in body:
+        usage = body["usage"]
+        total = usage.get("total_tokens", usage["input_tokens"] + usage["output_tokens"])
+        if total != usage["input_tokens"] + usage["output_tokens"]:
+            raise ValueError("token 总数必须等于输入与输出之和")
+        previous_usage = old.get("usage", {})
+        for field in ("input_tokens", "output_tokens", "total_tokens"):
+            if usage.get(field, total if field == "total_tokens" else 0) < previous_usage.get(field, 0):
+                raise ValueError("累计 token 用量不能回退")
+        old["usage"] = {
+            "input_tokens": usage["input_tokens"],
+            "output_tokens": usage["output_tokens"],
+            "total_tokens": total,
+            "source": "host_reported",
+        }
     # Reading a page only establishes scope. Completion comes from the AI or saved reviews.
     if "done" in body or "total" in body:
         done, total = body.get("done"), body.get("total")
@@ -678,6 +695,20 @@ def feedback(db, path, body):
             "at": time.strftime("%Y-%m-%d %H:%M"),
         },
     )
+
+
+def token_usage(path, kind, ticket):
+    """只返回宿主回传的累计模型用量，缺少时明确报告不可用。"""
+    task = read(path, kind, baseline=True)
+    if task.get("ticket") != ticket:
+        raise ValueError("任务票据无效或不属于当前任务")
+    usage = task.get("usage")
+    if not usage:
+        return {
+            "available": False,
+            "message": "宿主未提供可核验的模型 token usage",
+        }
+    return {"available": True, **usage}
 
 
 def decide_answer(db, path, body):

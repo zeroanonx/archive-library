@@ -210,7 +210,7 @@ def handle(req, *, full=False, scope=None):
             if version in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
             else "2025-11-25",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "archive-desk", "version": "1.9.0"},
+            "serverInfo": {"name": "archive-desk", "version": "1.9.1"},
         }
         if full:
             result["instructions"] = (

@@ -163,7 +163,7 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(spec["type"], "stdio")
         self.assertTrue((PLUGIN / spec["args"][-2]).is_file())
         tools = self.request("tools/list")["result"]["tools"]
-        self.assertEqual(len({t["name"] for t in tools}), 80)
+        self.assertEqual(len({t["name"] for t in tools}), 81)
         self.assertTrue(
             all(not t["inputSchema"]["additionalProperties"] for t in tools)
         )

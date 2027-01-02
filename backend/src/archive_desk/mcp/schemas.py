@@ -155,7 +155,7 @@ register(
 )
 register(
     "feedback",
-    "仅回写用户从网页复制的指定任务。先 running 核对库，长任务定期回传 running，可同时传本次实际已处理数 done 和总数 total，暂停用 paused，结束用 done 或 failed。report 只填简短状态，不含正文或凭据。完整报告只在当前 AI 对话中展示。仅当 ask 票据明确授权时，done 可另传脱敏 answer 和行号证据 evidence。",
+    "仅回写用户从网页复制的指定任务。先 running 核对库，长任务定期回传 running，可同时传本次实际已处理数 done 和总数 total，暂停用 paused，结束用 done 或 failed。report 只填简短状态，不含正文或凭据。完整报告只在当前 AI 对话中展示。仅当 ask 票据明确授权时，done 可另传脱敏 answer 和行号证据 evidence。usage 仅用于记录宿主实际提供的模型 token 用量，不得估算或自行填写。",
     {
         "kind": choice(*host_tasks.TASKS),
         "ticket": TEXT,
@@ -168,8 +168,17 @@ register(
         "failedRow": obj(ROW),
         "answer": TEXT,
         "evidence": array(obj({**ROW, "line": POSITIVE}), 1),
+        "usage": obj(
+            {"input_tokens": NUMBER, "output_tokens": NUMBER},
+            {"total_tokens": NUMBER},
+        ),
     },
     write=True,
+)
+register(
+    "token_usage",
+    "读取指定网页任务已由宿主明确回传的模型 token usage。仅回传可核验的实际用量；没有 usage 时返回 unavailable，不按正文长度或字符数推算。",
+    {"kind": choice(*host_tasks.TASKS), "ticket": TEXT},
 )
 register("dashboard", "查看同步异常、容量、备份设置和最近操作记录。")
 register(
