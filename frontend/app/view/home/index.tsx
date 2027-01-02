@@ -29,6 +29,7 @@ import {
   FolderOpen,
   ChevronLeft,
   ListChecks,
+  ListTodo,
   Ellipsis,
   PanelLeft,
   GitBranch,
@@ -93,7 +94,7 @@ function Projects(props: {
           {projects.reduce((sum, p) => sum + p.n, 0)}
         </span>
       </button>
-      <div className="mt-6 mb-3 px-5 flex items-center gap-2 text-xs text-muted">
+      <div className="mt-4 mb-2 px-5 flex items-center gap-2 text-xs text-muted">
         项目目录<span>{projects.length}</span>
       </div>
       <label className="mx-3 mb-3 flex items-center gap-2 rounded-lg bg-surface px-3 py-2 focus-within:ring-1 ring-accent">
@@ -377,8 +378,17 @@ export default function Home() {
             >
               {rows.length} 条
             </span>
-            <button
+            <a
+              href="/workspace/jobs"
               className="icon ml-auto"
+              data-task-center
+              aria-label="AI 领取任务"
+              title="AI 领取任务"
+            >
+              <ListTodo size={17} />
+            </a>
+            <button
+              className="icon"
               aria-pressed={batch}
               aria-label="批量选择"
               title="批量选择"
@@ -553,13 +563,13 @@ export default function Home() {
                   <button
                     title={row.title || ""}
                     aria-current={active.id === row.id}
-                    className="session min-w-0 pr-3.5 py-2.5"
+                    className="session min-w-0 pr-3.5 py-2"
                     onClick={() => {
                       setSelected(row.id);
                       setReading(true);
                     }}
                   >
-                    <span className="line-clamp-2 pr-7 text-sm font-medium wrap-anywhere leading-[1.55]">
+                    <span className="line-clamp-2 pr-7 text-sm font-medium wrap-anywhere leading-[1.5]">
                       {!!row.pinned && (
                         <Pin className="inline mr-1 text-accent" size={14} />
                       )}
@@ -674,7 +684,7 @@ export default function Home() {
         </button>
         {active ? (
           <Reader
-            key={JSON.stringify([active.id, keyword])}
+            key={JSON.stringify([active.id, active.signature, keyword])}
             names={library.data?.names}
             chineseNames={library.data?.chineseNames}
             session={active}

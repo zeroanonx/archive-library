@@ -4,10 +4,12 @@ import json
 import os
 import plistlib
 import re
+import shutil
 import sqlite3
 import subprocess
 import tempfile
 import time
+import zipfile
 from contextlib import closing
 from datetime import date
 from pathlib import Path
@@ -19,12 +21,18 @@ from archive_desk.infrastructure import desktop, upgrade
 from archive_desk.integrations import origins, sources
 from archive_desk.paths import SKILL as ACTIVE_SKILL
 from archive_desk.services import (
+    ai_queue,
     catalog,
+    cleanup_batches,
+    documents,
     host_tasks,
     insights,
     maintenance,
     pictures,
+    reading,
     retrieval,
+    review_queue,
+    uploads,
 )
 
 
@@ -129,6 +137,61 @@ def backup(db, directory):
     return path.name
 
 
+def import_snapshot(directory, name, password=None):
+    """仅提取本库 downloads 中迁移包的固定快照成员。恢复仍需单独确认。"""
+    folder = directory / "downloads"
+    if not isinstance(name, str) or not re.fullmatch(
+        r"archive-migration-[\w-]+\.zip", name
+    ):
+        raise ValueError("请选择迁移 ZIP")
+    path = folder / name
+    if path.resolve() != path or not path.is_file():
+        raise ValueError("迁移包不存在或路径异常")
+    backups(directory)
+    root = directory / "backups"
+    root.mkdir(mode=0o700, exist_ok=True)
+    dest = root / (
+        time.strftime("archive-%Y%m%d-%H%M%S-") + str(time.time_ns()) + ".sqlite3"
+    )
+    try:
+        with (
+            tempfile.TemporaryDirectory(dir=root) as tmp,
+            zipfile.ZipFile(
+                maintenance.unpack_migration(path, tmp, password)
+            ) as archive,
+        ):
+            if (
+                archive.namelist().count(desk.DB) != 1
+                or "manifest.json" not in archive.namelist()
+            ):
+                raise ValueError("请选择完整的迁移包")
+            member = archive.getinfo(desk.DB)
+            if member.file_size > shutil.disk_usage(root).free // 2:
+                raise ValueError("空间不足以导入并恢复快照")
+            snapshot = Path(tmp) / desk.DB
+            with archive.open(member) as source, snapshot.open("xb") as output:
+                shutil.copyfileobj(source, output)
+            with closing(sources.readonly(snapshot)) as copy:
+                copy.execute("PRAGMA trusted_schema=OFF")
+                if (
+                    copy.execute("PRAGMA application_id").fetchone()[0] != 1095910212
+                    or copy.execute("PRAGMA quick_check").fetchone()[0] != "ok"
+                ):
+                    raise ValueError("快照格式或完整性检查失败")
+                count = copy.execute("SELECT count(*) FROM tasks").fetchone()[0]
+                trash = copy.execute("SELECT count(*) FROM bin_tasks").fetchone()[0]
+                originals = documents.unpack_sources(
+                    copy, archive, Path(tmp), dest.with_suffix(".originals")
+                )
+            snapshot.replace(dest)
+    except (zipfile.BadZipFile, RuntimeError, sqlite3.Error) as exc:
+        raise ValueError("无法读取迁移包或快照不完整") from exc
+    return {
+        "message": f"已验证 {count} 条会话、回收站 {trash} 条。含 {originals} 份资料原件，尚未覆盖当前库。",
+        "snapshot": dest.name,
+    }
+
+
 def restore(db, directory, name):
     if name not in backups(directory):
         raise ValueError("请选择已有备份")
@@ -141,7 +204,7 @@ def restore(db, directory, name):
         raise ValueError("备份格式或完整性检查失败")
     backup(db, directory)
     # Keep current tombstones. An older snapshot must never resurrect a deleted source.
-    with db:
+    with db, documents.restore_sources(db, directory, path):
         db.execute("INSERT OR IGNORE INTO deleted SELECT id FROM snapshot.deleted")
         for table in ("tasks", "entries", "bin_tasks", "bin_entries", "selected"):
             db.execute(f"DELETE FROM {table}")
@@ -166,7 +229,42 @@ def restore(db, directory, name):
             db.execute(
                 "INSERT INTO main.project_aliases SELECT alias,project FROM snapshot.project_aliases"
             )
-        for table in ("removed_images", "insights", "cleanup_choices"):
+        if not db.execute(
+            "SELECT 1 FROM snapshot.sqlite_master WHERE name='reading_plans'"
+        ).fetchone():
+            db.execute("DELETE FROM main.reading_plans")
+        # 不允许恢复前的执行指令作用到恢复后的资料。
+        for table in (
+            "cleanup_batches",
+            "cleanup_items",
+            "cleanup_checks",
+            "cleanup_proposals",
+        ):
+            db.execute(f"DELETE FROM main.{table}")
+            if db.execute(
+                "SELECT 1 FROM snapshot.sqlite_master WHERE name=?", (table,)
+            ).fetchone():
+                db.execute(f"INSERT INTO main.{table} SELECT * FROM snapshot.{table}")
+        db.execute(
+            "UPDATE cleanup_batches SET state='cancelled' WHERE state IN ('waiting','running','paused')"
+        )
+        db.execute("DELETE FROM main.personal_locations")
+        db.execute("DELETE FROM main.personal_folders")
+        if db.execute(
+            "SELECT 1 FROM snapshot.sqlite_master WHERE name='personal_folders'"
+        ).fetchone():
+            db.execute(
+                "INSERT INTO main.personal_folders SELECT id,name FROM snapshot.personal_folders"
+            )
+        db.execute("DELETE FROM main.document_areas")
+        for table in (
+            "personal_locations",
+            "document_areas",
+            "reading_plans",
+            "removed_images",
+            "insights",
+            "cleanup_choices",
+        ):
             if db.execute(
                 "SELECT 1 FROM snapshot.sqlite_master WHERE name=?", (table,)
             ).fetchone():
@@ -185,7 +283,8 @@ def restore(db, directory, name):
                     f"INSERT INTO main.{table} SELECT * FROM snapshot.{table} WHERE id NOT IN (SELECT id FROM deleted)"
                 )
         catalog.schema(db)
-        for table in ("cards", "taxonomy"):
+        db.execute("DELETE FROM main.card_history")
+        for table in ("cards", "card_history", "taxonomy"):
             if db.execute(
                 "SELECT 1 FROM snapshot.sqlite_master WHERE name=?", (table,)
             ).fetchone():
@@ -195,10 +294,10 @@ def restore(db, directory, name):
             "SELECT 1 FROM snapshot.sqlite_master WHERE name='archive_options'"
         ).fetchone():
             db.execute(
-                "DELETE FROM main.archive_options WHERE key GLOB 'project:*' OR key GLOB 'project-cn:*'"
+                "DELETE FROM main.archive_options WHERE key GLOB 'project:*' OR key GLOB 'project-cn:*' OR key GLOB 'search:*'"
             )
             db.execute(
-                "INSERT INTO main.archive_options SELECT * FROM snapshot.archive_options WHERE key GLOB 'project:*' OR key GLOB 'project-cn:*'"
+                "INSERT INTO main.archive_options SELECT * FROM snapshot.archive_options WHERE key GLOB 'project:*' OR key GLOB 'project-cn:*' OR key GLOB 'search:*'"
             )
         db.execute("DELETE FROM excluded")
         db.execute("INSERT INTO excluded SELECT * FROM snapshot.excluded")
@@ -222,6 +321,8 @@ def batch(db, path, body, progress=None):
         raise ValueError("会话重复")
     if action == "delete" and body.get("confirm") != f"删除 {len(rows)}":
         raise ValueError("请确认删除本地来源")
+    if not isinstance(body.get("children", {}), dict):
+        raise TypeError("子会话预览无效")
     prefix = "bin_" if body.get("trash") is True else ""
     errors = []
     inventory = origins.Inventory(path.parent)
@@ -243,6 +344,7 @@ def batch(db, path, body, progress=None):
                     action == "delete",
                     path.parent,
                     prefix,
+                    children=body.get("children", {}).get(uid),
                     inventory=inventory,
                 )
             else:
@@ -250,12 +352,7 @@ def batch(db, path, body, progress=None):
                 if prefix == dest:
                     raise ValueError("记录状态不符")
                 with db:
-                    for table in ("tasks", "entries"):
-                        db.execute(
-                            f"INSERT INTO {dest}{table} SELECT * FROM {prefix}{table} WHERE id=?",
-                            (uid,),
-                        )
-                        db.execute(f"DELETE FROM {prefix}{table} WHERE id=?", (uid,))
+                    cleanup_batches.move(db, uid, prefix, dest)
         except sources.ERRORS as exc:
             result = str(exc)[:200]
             errors.append({"id": uid, "reason": result})
@@ -334,8 +431,164 @@ def execute(path, body, progress=None):
                     raise ValueError("无法打开知识库文件夹，请在访达中前往所示路径")
                 return {"message": "已在访达中打开知识库文件夹"}
             schema(db)
+            # 在同一同步锁内识别此次新建的票据，避免把其他页面的任务混入批量指令。
+            previous = None
+            if "delivery" in body:
+                if body["delivery"] not in ("copy", "queue") or action not in (
+                    "deliver_task",
+                    "host_begin",
+                    "upload_begin",
+                    "upload_batch",
+                    "cleanup_begin",
+                    "organize",
+                ):
+                    raise ValueError("无效的任务提交方式")
+                previous = set(ai_queue.pending(db, path, include_external=True))
+                if action == "deliver_task":
+                    return ai_queue.deliver(db, path, body, previous, {})
+            if action in (
+                "cleanup_begin",
+                "cleanup_apply",
+                "cleanup_propose",
+                "cleanup_control",
+                "cleanup_undo",
+            ):
+                return ai_queue.deliver(
+                    db, path, body, previous, cleanup_batches.execute(db, body)
+                )
+            if action == "search_filter":
+                name = body.get("name")
+                filters = body.get("filters")
+                if not isinstance(name, str) or not name.strip() or len(name) > 100:
+                    raise ValueError("请输入 1 至 100 字的名称")
+                key = "search:" + name.strip()
+                with db:
+                    if body.get("mode") == "remove":
+                        db.execute("DELETE FROM archive_options WHERE key=?", (key,))
+                        return {"message": "已移除常用条件"}
+                    if (
+                        not isinstance(filters, dict)
+                        or not all(isinstance(v, str) for v in filters.values())
+                        or len(json.dumps(filters)) > 32000
+                    ):
+                        raise ValueError("条件格式无效或内容过长")
+                    db.execute(
+                        "REPLACE INTO archive_options VALUES(?,?)",
+                        (key, json.dumps({"name": name.strip(), "filters": filters})),
+                    )
+                return {"message": "已保存到当前库"}
+            if action == "import_snapshot":
+                return import_snapshot(
+                    path.parent, body.get("name"), body.get("password")
+                )
+            if action == "review_schedule":
+                if type(body.get("enabled")) is not bool:
+                    raise ValueError("请明确是否开启自动复核")
+                with db:
+                    db.execute(
+                        "REPLACE INTO archive_options VALUES('review_schedule',?)",
+                        ("1" if body["enabled"] else "0",),
+                    )
+                if body["enabled"]:
+                    host_tasks.schedule_reviews(db, path)
+                else:
+                    for kind in ("audit", "remember", "synthesis"):
+                        task = host_tasks.read(path, kind)
+                        if task.get("scheduled") and task["state"] == "waiting":
+                            task.pop("scheduled")
+                            host_tasks.store(
+                                path,
+                                kind,
+                                {**task, "state": "cancelled", "dispatch": False},
+                            )
+                return {
+                    "message": "已开启自动复核排队"
+                    if body["enabled"]
+                    else "已停止自动排队，执行中的任务请到任务中心处理"
+                }
+            if action == "document_folder":
+                if type(body.get("enabled")) is not bool:
+                    raise ValueError("请明确是否启用目录同步")
+                if body["enabled"]:
+                    folder = path.parent / "待导入"
+                    if folder.resolve() != folder:
+                        raise ValueError("投递目录异常")
+                    folder.mkdir(mode=0o700, exist_ok=True)
+                with db:
+                    db.execute(
+                        "REPLACE INTO archive_options VALUES('document_folder',?)",
+                        ("1" if body["enabled"] else "0",),
+                    )
+                return {
+                    "message": "已开启待导入目录同步"
+                    if body["enabled"]
+                    else "已停止目录同步，已入库内容保留"
+                }
+            if action == "create_folder":
+                return documents.create_folder(db, body.get("name"))
+            if action == "edit_text":
+                return {
+                    "message": "已读取文件",
+                    "text": documents.edit_text(db, path.parent, body.get("previous")),
+                }
+            if action == "next_task":
+                try:
+                    guard = ai_queue.queue_lock()
+                except BlockingIOError:
+                    return {"message": "本机 AI 正在处理队列，请勿重复领取"}
+                with guard:
+                    hidden = ai_queue.copied(db)
+                    pending = uploads.next_upload(path.parent, hidden)
+                    if pending:
+                        return pending
+                    for kind in host_tasks.TASKS:
+                        task = host_tasks.read(path, kind)
+                        if (
+                            task.get("dispatch")
+                            and task["state"] == "waiting"
+                            and ai_queue.fingerprint(task["ticket"]) not in hidden
+                        ):
+                            return {"kind": kind, "prompt": task["prompt"]}
+                    return {"message": "没有明确交接的待处理任务"}
+            if action == "dispatch":
+                kind = body["kind"]
+                task = host_tasks.read(path, kind)
+                if task["state"] != "waiting" or (
+                    task["ticket"] != body.get("ticket")
+                    and ai_queue.fingerprint(task["ticket"]) != body.get("id")
+                ):
+                    raise ValueError("任务已变化，请刷新")
+                task["dispatch"] = True
+                host_tasks.store(path, kind, task)
+                return {"message": "已交接，告诉宿主 AI 领取网页任务即可"}
+            if action in (
+                "stage_document",
+                "upload_batch",
+                "upload_begin",
+                "upload_result",
+                "upload_read",
+                "upload_publish",
+                "upload_preview",
+                "upload_discard",
+                "upload_cancel",
+                "write_document",
+            ):
+                return ai_queue.deliver(
+                    db, path, body, previous, uploads.run(db, path.parent, body)
+                )
+            if action == "personal_write":
+                return documents.write_document(db, path.parent, body)
+            if action == "import_document":
+                return documents.upload(db, path.parent, body)
+            if action == "paragraphs":
+                return reading.change(db, body)
+            if action == "cancel_tasks":
+                return ai_queue.cancel(db, path, body.get("ids"))
             if action == "job_control":
                 return host_tasks.control(path, body)
+            if action == "merge_cards":
+                catalog.schema(db)
+                return catalog.merge(db, body)
             if action in ("save_card", "classify"):
                 catalog.schema(db)
                 return (
@@ -344,12 +597,16 @@ def execute(path, body, progress=None):
                     else catalog.classify(db, body)
                 )
             if action == "preflight":
-                return origins.preflight(db, path.parent, body)
+                return preflight(db, path.parent, body)
             if action == "package":
                 return maintenance.package(db, path, body)
             if action == "reindex":
                 retrieval.refresh(db)
                 return {"message": "摘要与需求索引已更新"}
+            if action == "organize":
+                return ai_queue.deliver(
+                    db, path, body, previous, host_tasks.organize(db, path, body)
+                )
             if action == "host_begin":
                 rows = []
                 if body["kind"] == "selection" or body["kind"] in host_tasks.SCOPED:
@@ -368,7 +625,37 @@ def execute(path, body, progress=None):
                 ):
                     raise ValueError("无效的复核范围")
                 scope = body.get("scope")
-                if scope is not None:
+                recheck = (
+                    body["kind"] == "cleanup" and full and scope == {"decision": "复核"}
+                )
+                if body.get("documents") is not None:
+                    documents_rows = body["documents"]
+                    if (
+                        not full
+                        or scope is not None
+                        or body["kind"] not in ("knowledge", "cleanup")
+                        or not isinstance(documents_rows, list)
+                        or not documents_rows
+                    ):
+                        raise ValueError("资料任务范围无效")
+                    for doc in documents_rows:
+                        if (
+                            not isinstance(doc, dict)
+                            or not isinstance(doc.get("id"), str)
+                            or not doc["id"].startswith("documents:")
+                            or not db.execute(
+                                "SELECT 1 FROM tasks JOIN insights USING(id,signature) WHERE id=? AND signature=?",
+                                (doc["id"], doc.get("signature")),
+                            ).fetchone()
+                        ):
+                            raise ValueError("文件已变化，请重新核对")
+                        rows.append({"id": doc["id"], "signature": doc["signature"]})
+                    scope = {"documents": True}
+                elif recheck:
+                    rows = review_queue.recheck_rows(db)
+                    if not rows:
+                        raise ValueError("没有待复核的会话")
+                elif scope is not None:
                     if (
                         body["kind"] != "knowledge"
                         or not full
@@ -426,21 +713,44 @@ def execute(path, body, progress=None):
                             "SELECT id,signature FROM tasks ORDER BY archived DESC,id"
                         )
                     ]
-                return host_tasks.begin(
+                incremental = body["kind"] == "cleanup" and not full
+                if body["kind"] == "cleanup" and scope is None:
+                    if db.execute(
+                        "SELECT 1 FROM tasks LEFT JOIN insights USING(id,signature) WHERE insights.id IS NULL LIMIT 1"
+                    ).fetchone():
+                        retrieval.refresh(db)
+                    if incremental:
+                        rows = [
+                            {"id": r["id"], "signature": r["signature"]}
+                            for r in review_queue.pending(db)
+                        ]
+                        if not rows:
+                            raise ValueError("当前没有待分析的会话")
+                result = host_tasks.begin(
                     path,
                     body["kind"],
                     rows,
                     full,
                     limited=scope is not None,
+                    recheck=recheck,
+                    incremental=incremental,
                     question=body.get("question", ""),
+                    question_scope=body.get("questionScope"),
+                    draft=body.get("draft", False),
                 )
+                return ai_queue.deliver(db, path, body, previous, result)
+            if action == "answer_decision":
+                return host_tasks.decide_answer(db, path, body)
             if action == "feedback":
                 return host_tasks.feedback(db, path, body)
             if action == "annotate":
                 if "ticket" in body or "kind" in body:
                     task = host_tasks.check_annotation(path, body)
-                    result = insights.save(db, {**body, "full": task["full"]})
-                    if task["full"] or task.get("retry"):
+                    result = insights.save(
+                        db,
+                        {**body, "full": task["full"] and not task.get("incremental")},
+                    )
+                    if task["full"] or task.get("retry") or task.get("incremental"):
                         task["position"] += 1
                     if not result.get("skipped"):
                         task["processed"] = task.get("processed", 0) + 1
@@ -585,7 +895,7 @@ def execute(path, body, progress=None):
             if action == "cleanup_choice":
                 choice = body["value"]
                 uid, signature = body["id"], body["signature"]
-                if choice not in ("never", "mistake", "clear"):
+                if choice not in ("never", "mistake", "keep", "clear"):
                     raise ValueError("无效的清理标记")
                 with db:
                     if not db.execute(
@@ -593,6 +903,10 @@ def execute(path, body, progress=None):
                         (uid, signature),
                     ).fetchone():
                         raise ValueError("会话已变化，请刷新")
+                    db.execute(
+                        "UPDATE cleanup_items SET owned=0 WHERE owned=1 AND id=? AND result='keep'",
+                        (uid,),
+                    )
                     if choice == "clear":
                         db.execute("DELETE FROM cleanup_choices WHERE id=?", (uid,))
                     else:
@@ -752,3 +1066,23 @@ def change_candidates(db, path, body, progress=None):
         "message": f"成功 {len(rows) - len(failed)} 条，失败 {len(failed)} 条",
         "failed": failed,
     }
+
+
+def preflight(db, directory, body):
+    """网页和宿主删除前均展示受影响的知识，不向宿主提供原文。"""
+    result = origins.preflight(db, directory, body)
+    if result.get("children"):
+        count = sum(map(len, result["children"].values()))
+        result["message"] += f"。还将永久删除 {count} 条 OpenCode 关联子会话及其消息。"
+    affected = {r["id"] for r in body["rows"]}
+    linked = [
+        card["title"]
+        for card in catalog.cards(db)
+        if affected.intersection(card["ids"])
+    ]
+    if linked:
+        result["message"] += (
+            f"。删除将导致 {len(linked)} 条知识的关联来源缺失，请先核实："
+            + "、".join(insights.redact(t) for t in linked)
+        )
+    return result

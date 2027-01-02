@@ -29,6 +29,19 @@ def estimate_tokens(chars):
     return chars // 2 + 650
 
 
+def recheck_rows(db):
+    """Use the same current-version scope for the count and recheck ticket."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='insights'").fetchone():
+        return []
+    return [
+        {"id": uid, "signature": signature}
+        for uid, signature in db.execute(f"""SELECT t.id,t.signature
+            FROM tasks t JOIN insights i USING(id,signature)
+            WHERE json_extract({insights.cleanup_column(db)},'$.decision')='复核'
+            ORDER BY t.archived DESC,t.id""")
+    ]
+
+
 def full_tokens(db, remaining):
     """只统计本次尚未处理的锁定版本，缺少匹配索引时不展示部分估算。"""
     if not remaining:
@@ -57,11 +70,15 @@ def status(db, kind="cleanup"):
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='insights'").fetchone()
         else 0
     )
-    return {
+    result = {
         "total": indexed,
         "pending": len(rows),
         "tokens": sum(estimate_tokens(r["chars"]) for r in rows),
     }
+    if kind == "cleanup":
+        result["libraryTotal"] = db.execute("SELECT count(*) FROM tasks").fetchone()[0]
+        result["recheckCount"] = len(recheck_rows(db))
+    return result
 
 
 def entry(db, item):

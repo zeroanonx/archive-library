@@ -59,6 +59,83 @@ class ExploreTest(unittest.TestCase):
         self.assertTrue(self.find(q="支付失败", vector=True))
         self.assertEqual(catalog.facets(self.db)["indexed"], 3)
 
+    def test_message_dates_and_vector(self):
+        self.assertEqual(
+            len(
+                self.find(
+                    q="测试0",
+                    field="标题",
+                    date="消息",
+                    start="2026-03-01",
+                    end="2026-03-02",
+                )
+            ),
+            1,
+        )
+        self.assertEqual(len(self.find(q="支付失败", field="提问", vector=True)), 2)
+        self.assertFalse(
+            self.find(q="支付", field="提问", date="消息", start="2026-03-02")
+        )
+
+    def test_card_validity(self):
+        catalog.save(
+            self.db,
+            {
+                "card": {
+                    "kind": "决策",
+                    "title": "支付策略",
+                    "aliases": ["独家别名"],
+                    "ids": ["demo:0"],
+                    "paths": [],
+                    "body": "旧结论",
+                    "status": "当前有效",
+                    "evidence": [dict(self.rows[0], line=1)],
+                }
+            },
+        )
+        self.assertEqual(len(self.find(q="独家别名", field="知识")), 1)
+        c = catalog.cards(self.db)[0]
+        self.db.execute("UPDATE tasks SET signature='b' WHERE id='demo:0'")
+        self.assertTrue(self.find(q="旧结论")[0]["staleEvidence"])
+        self.assertFalse(self.find(q="旧结论", status="当前有效"))
+        self.db.execute("DELETE FROM tasks WHERE id='demo:0'")
+        catalog.save(self.db, {"card": {**c, "status": "已停用"}})
+
+    def test_card_versions_and_expiration(self):
+        note = {
+            "title": "旧规则",
+            "status": "当前有效",
+            "body": "文档",
+            "kind": "经验",
+            "ids": [],
+            "paths": [],
+            "aliases": [],
+            "validUntil": "2001-01-01",
+        }
+        key = catalog.save(self.db, {"card": note})["key"]
+        self.assertEqual(
+            explore.search(self.db, {"status": "当前有效", "q": "旧规则"})["cardTotal"],
+            0,
+        )
+        rule = {
+            **note,
+            "title": "新规则",
+            "validUntil": "",
+            "links": [{"key": key, "relation": "替代"}],
+        }
+        catalog.save(self.db, {"card": rule})
+        with self.assertRaises(ValueError):
+            catalog.save(self.db, {"card": {**rule, "key": key, "revision": 1}})
+        catalog.save(
+            self.db, {"card": {**note, "key": key, "revision": 1, "status": "已被替代"}}
+        )
+        self.assertEqual(
+            self.db.execute(
+                "SELECT revision FROM card_history WHERE key=?", (key,)
+            ).fetchone()[0],
+            1,
+        )
+
     def test_domain_notes(self):
         note = {
             "summary": "活动复盘",
@@ -131,6 +208,9 @@ class ExploreTest(unittest.TestCase):
                     "aliases": [],
                 }
             },
+        )
+        self.assertEqual(
+            explore.context(self.db, {"q": "采访偏好"})["cards"][0]["title"], "采访偏好"
         )
         self.assertEqual(explore.search(self.db, {"q": "采访偏好"})["cardTotal"], 1)
         self.assertEqual(

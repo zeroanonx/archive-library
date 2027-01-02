@@ -21,6 +21,8 @@ WORKSPACE_ROUTES = (
     "/workspace/jobs",
     "/workspace/metrics",
     "/workspace/knowledge",
+    "/workspace/personal",
+    "/workspace/upload",
     "/workspace/projects",
     "/workspace/cleanup",
     "/workspace/diagnostics",

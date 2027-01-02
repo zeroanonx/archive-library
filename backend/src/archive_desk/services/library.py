@@ -1,35 +1,63 @@
 """Read models shared by MCP and the local viewer."""
 
+import json
 import sqlite3
 
 from archive_desk.core import desk
 from archive_desk.integrations import sources
 from archive_desk.services import (
     catalog,
+    cleanup_batches,
     collection,
+    documents,
     explore,
     insights,
     manage,
     pictures,
     project_names,
+    reading,
 )
 
 
 def query(db, route, params, name):
     """Keep message bodies out of list responses and bind all search values."""
     db.row_factory = sqlite3.Row
+    if route == "/personal-folders":
+        return documents.folders(db)
+    if route == "/personal":
+        return documents.personal(db, params)
     if route == "/explore":
         return explore.search(db, params)
     if route == "/facets":
         return catalog.facets(db)
+    if route == "/card-history":
+        rows = []
+        if catalog.exists(db, "card_history"):
+            rows = [
+                json.loads(r[0])
+                for r in db.execute(
+                    "SELECT data FROM card_history WHERE key=? ORDER BY revision DESC",
+                    (params["key"],),
+                )
+            ]
+        return {"rows": rows}
     if route == "/cards":
         rows = catalog.cards(db, params.get("kind", ""))
         for card in rows:
+            if catalog.expired(card):
+                card["expired"] = True
             if card.get("evidence"):
                 card["timeline"] = catalog.timeline(db, card)
         return {"rows": rows}
+    if route in ("/cleanup-history", "/cleanup-items"):
+        db.execute("BEGIN")
+        return cleanup_batches.history(
+            db, params["batch"] if route == "/cleanup-items" else None
+        )
     if route == "/cleanup":
         db.execute("BEGIN")
+        if params.get("all") != "1":
+            return cleanup_batches.listing(db)
         return collection.review(
             db,
             collection.sessions(db, {}),
@@ -59,6 +87,14 @@ def query(db, route, params, name):
         clients, pending = sources.connections(db)
         return {
             "name": name,
+            "searches": [
+                json.loads(r[0])
+                for r in db.execute(
+                    "SELECT value FROM archive_options WHERE key GLOB 'search:*' ORDER BY rowid DESC"
+                )
+            ]
+            if catalog.exists(db, "archive_options")
+            else [],
             **(
                 {"names": names}
                 if (names := project_names.read(db, "project:"))
@@ -97,5 +133,11 @@ def query(db, route, params, name):
         except sources.ERRORS:
             return None
     if route == "/messages":
+        if params.get("plan"):
+            return reading.preview(db, params["id"], params["plan"])
+        if params.get("paragraphs") == "1":
+            return reading.messages(
+                db, params["id"], pictures.messages(db, params["id"])
+            )
         return pictures.messages(db, params["id"])
     raise KeyError(route)

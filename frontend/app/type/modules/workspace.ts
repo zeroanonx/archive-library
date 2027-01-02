@@ -1,5 +1,5 @@
 import type { Finding } from "./archive";
-export type Issue = { id: string; reason: string; kind: string };
+export type Issue = { line?: number; id: string; reason: string; kind: string };
 export type Scan = {
   total: number;
   rows: Issue[];
@@ -23,6 +23,9 @@ export type Dashboard = {
     action: string;
     result: string;
   }[];
+  migrations?: string[];
+  documentFolder?: boolean;
+  reviewSchedule?: boolean;
   policy: { keep: number; folder: string };
 };
 export type Insight = Finding & {
@@ -45,6 +48,12 @@ export type Report = {
 };
 
 export type Review = {
+  retain?: string;
+  analyzedAt?: string;
+  duplicateOf?: string;
+  originalDecision?: string;
+  plan?: string;
+  paragraphs?: { line: number; part: number; reason: string }[];
   decision: "保留" | "复核" | "建议清理";
   reason: string;
   confidence: number;
@@ -55,4 +64,6 @@ export type ReviewStatus = {
   total: number;
   pending: number;
   tokens: number;
+  libraryTotal?: number;
+  recheckCount?: number;
 };

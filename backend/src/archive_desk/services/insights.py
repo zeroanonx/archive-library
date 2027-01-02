@@ -5,7 +5,7 @@ import re
 from collections import Counter
 from datetime import datetime, timedelta
 
-from archive_desk.services import catalog, project_names
+from archive_desk.services import catalog, project_names, reading
 
 SECRETS = {
     "私钥": re.compile(
@@ -210,10 +210,19 @@ def knowledge_note(db, uid, note):
     return note
 
 
-def cleanup_note(review):
+def cleanup_note(db, uid, review):
     if (
         not isinstance(review, dict)
-        or set(review) != {"decision", "confidence", "reason", "flags"}
+        or set(review)
+        - {
+            "paragraphs",
+            "retain",
+            "duplicateOf",
+            "analyzedAt",
+            "rulesVersion",
+            "duplicateSignature",
+        }
+        != {"decision", "confidence", "reason", "flags"}
         or review["decision"] not in ("保留", "复核", "建议清理")
         or type(review["confidence"]) is not int
         or not 0 <= review["confidence"] <= 100
@@ -225,11 +234,47 @@ def cleanup_note(review):
         )
     ):
         raise ValueError("检测结论、理由、标签或置信度无效")
+    review = dict(review)
+    review.pop("duplicateSignature", None)
+    if "retain" in review:
+        if not isinstance(review["retain"], str) or not review["retain"].strip():
+            raise ValueError("请说明保留内容")
+        review["retain"] = redact(review["retain"])
+    if "duplicateOf" in review:
+        target = review["duplicateOf"]
+        row = (
+            isinstance(target, str)
+            and db.execute(
+                "SELECT signature FROM tasks WHERE id=? AND id!=?", (target, uid)
+            ).fetchone()
+        )
+        if not row:
+            raise ValueError("请核对重复会话的保留版本")
+        review["duplicateSignature"] = row[0]
+    if "paragraphs" in review:
+        hints = review["paragraphs"]
+        if hints != []:
+            if review["decision"] == "建议清理":
+                raise ValueError("段落清理方案必须保留整条会话")
+            reading.positions(db, uid, hints)
+            if any(
+                set(h) != {"line", "part", "reason"}
+                or not isinstance(h["reason"], str)
+                or not h["reason"].strip()
+                for h in hints
+            ):
+                raise ValueError("段落建议需要具体理由")
+            review = {
+                **review,
+                "paragraphs": [{**h, "reason": redact(h["reason"])} for h in hints],
+            }
     return {
         **review,
         "reason": redact(review["reason"]),
         "flags": list(dict.fromkeys(redact(x) for x in review["flags"])),
         "engine": "AI",
+        "analyzedAt": datetime.now().astimezone().isoformat(timespec="microseconds"),
+        "rulesVersion": 2,
     }
 
 
@@ -242,7 +287,7 @@ def save(db, args):
     if not kind and review is not None and note:
         raise ValueError("请将清理建议与知识提炼分开提交")
     cleanup = kind in ("cleanup", "selection") or (not kind and review is not None)
-    result = cleanup_note(review) if cleanup else knowledge_note(db, uid, note)
+    result = cleanup_note(db, uid, review) if cleanup else knowledge_note(db, uid, note)
     payload = json.dumps(result, ensure_ascii=False)
     if len(payload) > 32000:
         raise ValueError("分析结果过长")
@@ -323,6 +368,15 @@ def report(db, args):
         if catalog.exists(db, "taxonomy")
         else {}
     )
+    # 知识中心沿用默认库。明确保存到个人库的文件仅从该列表和统计排除。
+    personal = (
+        {
+            r[0]
+            for r in db.execute("SELECT id FROM document_areas WHERE area='personal'")
+        }
+        if args.get("area") == "public" and catalog.exists(db, "document_areas")
+        else set()
+    )
     stats = {k: Counter() for k in ["客户端", "项目", "归档日", "分类"]}
     for r in db.execute(
         """SELECT t.id,t.signature,t.title,t.archived,t.project,i.note,i.ai
@@ -330,6 +384,8 @@ def report(db, args):
  WHERE coalesce(substr(t.archived,1,10),'') BETWEEN ? AND ? ORDER BY t.archived DESC,t.id""",
         (start, end),
     ):
+        if r["id"] in personal:
+            continue
         source = r["id"].partition(":")[0] if ":" in r["id"] else "codex"
         if (
             args.get("source")

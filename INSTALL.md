@@ -21,7 +21,8 @@
 
 对支持本机 stdio MCP 的客户端，先检查是否已经载入 Archive Desk 工具。插件安装包保留根目录 mcp.json、.mcp.json 及 .codex-plugin/plugin.json。按[统一 MCP 接入](README.md#统一-mcp-接入)配置当前 Python 及 mcp_server.py 绝对路径。按默认安装提示词配置完整管理模式，启动参数包含 `--full`。用户明确只需检索时保持只读。不要擅自扩大已有只读授权。用 `initialize` 和 `tools/list` 核对实际能力。
 
-- 完整模式调用 `archive_info` 检查配置，确认工具列表包含 `archive_setup`、`archive_sessions` 和 `archive_sync`。验收时无需执行写操作。
+- 完整模式调用 `archive_info` 检查配置，确认工具列表包含 `archive_setup`、`archive_sessions`、`archive_sync`、`archive_cleanup_page`、`archive_cleanup_apply` 和 `archive_upload_read`。若升级后仍缺少工具，请核对 MCP 启动路径并重启客户端。验收时无需执行写操作。
+- 需要网页本机领取时，确认 Codex CLI 已安装并登录。打开「AI 领取任务」核对队列即可，不要为验收领取或取消用户任务。未安装 CLI 时仍可复制指令交给外部宿主。
 - 只读模式仅有 `archive_search`。已有库可传 `{"recent":true,"limit":1,"excerpts":0}` 验证读取，空库允许返回空列表。未建库时只验收工具注册，建库后再测试读取。
 
 只安装用户指定的客户端。安装查询入口和接入会话数据是两个独立选择。

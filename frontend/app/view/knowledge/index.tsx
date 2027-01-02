@@ -1,4 +1,8 @@
 "use client";
+import { TaskActions } from "@/components/task-actions";
+import { OrganizeAI } from "@/components/organize-ai";
+import { ClientIcon } from "@/components/client-icon";
+import { clientNames } from "@/constants";
 import { ProjectLabel } from "@/components/ui/project-label";
 import { Pagination } from "@/components/workspace/pagination";
 import { TaskProgress } from "@/components/ui/task-progress";
@@ -18,7 +22,9 @@ import { Source, Toggle } from "@/components/workspace/controls";
  * @return 分页知识清单与索引刷新入口
  */
 export default function Knowledge() {
+  const [project, setProject] = useState<string[]>([]);
   const [mode, setMode] = useState("all");
+  const [filesOnly, showFiles] = useState(false);
   const [draft, setDraft] = useState("");
   const modes: Record<string, string> = {
     pending: "待提炼",
@@ -39,33 +45,22 @@ export default function Knowledge() {
   const dashboard = useDashboard().data;
   const index = useAction();
   const policy = useAction();
-  const extraction = useAction();
-  /** @function 锁定单条版本或明确指定的项目与归档日期，不沿用列表筛选
-   * @param scope 单条版本或非空范围条件
-   */
-  function extract(scope: Record<string, string>) {
-    extraction.mutate(
-      { action: "host_begin", kind: "knowledge", full: true, scope },
-      {
-        onSuccess: () =>
-          document
-            .getElementById("knowledge-task")
-            ?.scrollIntoView({ block: "start" }),
-      }
-    );
-  }
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
   const library = useQuery({
     queryKey: ["library"],
     queryFn: ({ signal }) => read("library", {}, signal),
   });
   const query = useQuery({
-    queryKey: ["insights", mode, q, category, skip, size],
+    queryKey: ["insights", mode, q, category, skip, size, filesOnly],
     enabled: !!dashboard?.indexed,
     queryFn: ({ signal }) =>
       read(
         "insights",
         {
           q,
+          area: "public",
+          source: filesOnly ? "documents" : "",
           category,
           skip: String(skip),
           limit: String(size),
@@ -79,18 +74,7 @@ export default function Knowledge() {
   const data = query.data;
   return (
     <>
-      <div className="hub-row">
-        <p className="flex-1 text-muted">
-          已建立索引 {dashboard?.indexed ?? 0} 条 · 本机保留原文摘录
-        </p>
-        <button
-          className="act"
-          disabled={index.isPending}
-          onClick={() => index.mutate({ action: "reindex" })}
-        >
-          {index.isPending ? "整理中…" : "更新索引"}
-        </button>
-      </div>
+      <OrganizeAI />
       {index.isPending && <TaskProgress compact label="正在整理索引" />}
       {policy.isPending && <TaskProgress label="正在保存设置" />}
       {index.error && <p role="alert">{index.error.message}</p>}
@@ -100,85 +84,102 @@ export default function Knowledge() {
       <div id="knowledge-task">
         <AnalysisPanel kind="knowledge" />
       </div>
-      <details className="hub-card">
-        <summary>按项目或日期重新提炼</summary>
-        <p className="text-muted">
-          只处理以下范围内的会话，日期包含首尾。发送指令后将替换范围内的 AI
-          知识，保留人工名称和分类。
-        </p>
-        <form
-          className="hub-row"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const scope: Record<string, string> = {};
-            new FormData(e.currentTarget).forEach((v, k) => {
-              if (typeof v === "string" && v) scope[k] = v;
-            });
-            if (!Object.keys(scope).length) {
-              e.currentTarget.querySelector("select")?.focus();
-              return;
-            }
-            extract(scope);
-          }}
-        >
-          <select
-            aria-label="提炼项目"
-            name="project"
-            className="field min-w-0 max-w-full flex-1"
+      <details className="workspace-options" open={dashboard?.indexed === 0}>
+        <summary>
+          索引与提炼设置 · 已索引 {(dashboard?.indexed ?? 0).toLocaleString()}{" "}
+          条
+        </summary>
+        <div className="hub-row">
+          <p className="flex-1 text-muted">本机保留原文摘录</p>
+          <button
+            className="act"
+            disabled={index.isPending}
+            onClick={() => index.mutate({ action: "reindex" })}
           >
-            <option value="">全部项目</option>
-            {library.data?.projects
-              .filter((p) => p.path)
-              .map((p) => (
-                <option key={p.path} value={p.path}>
-                  {[
-                    library.data?.chineseNames?.[p.path],
-                    library.data?.names?.[p.path],
-                    p.path,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </option>
-              ))}
-          </select>
-          <label>
-            从 <input type="date" name="start" className="field" />
-          </label>
-          <label>
-            至 <input type="date" name="end" className="field" />
-          </label>
-          <button className="act" disabled={extraction.isPending}>
-            生成范围指令
+            {index.isPending ? "整理中…" : "更新索引"}
           </button>
-        </form>
-        <p className="text-xs text-muted">至少选择一个项目或日期。</p>
-      </details>
-      {extraction.error && <p role="alert">{extraction.error.message}</p>}
-      {mode === "week" && <HostTask kind="weekly" />}
-      {dashboard && (
+        </div>
         <details className="hub-card">
-          <summary>
-            AI 自动整理 · {dashboard.ai.enabled ? "已开启" : "未开启"} ·{" "}
-            {dashboard.ai.pending} 条待提炼
-          </summary>
+          <summary>按项目或日期重新提炼</summary>
           <p className="text-muted">
-            开启后，用已加载 Archive Desk 技能的 AI 执行同步时，允许当前 AI
-            读取尚未提炼的历史会话并写入摘要、标签和会话要点。可能消耗模型额度。网页和定时同步仅在本机摘录。
+            只处理以下范围内的会话，日期包含首尾。领取任务后将替换范围内的 AI
+            知识，保留人工名称和分类。
           </p>
-          <fieldset disabled={policy.isPending}>
-            <Toggle
-              label="允许当前 AI 在同步后提炼待处理会话"
-              value={dashboard.ai.enabled}
-              change={(enabled) =>
-                policy.mutate({ action: "ai_policy", enabled })
-              }
+          <div className="hub-row">
+            <div className="min-w-0 flex-1 basis-48">
+              <Options
+                title="提炼项目"
+                projects={library.data}
+                options={
+                  library.data?.projects.map((p) => p.path).filter(Boolean) ||
+                  []
+                }
+                value={project}
+                change={setProject}
+              />
+            </div>
+            <label>
+              从{" "}
+              <input
+                type="date"
+                value={start}
+                onChange={(e) => setStart(e.target.value)}
+                className="field"
+              />
+            </label>
+            <label>
+              至{" "}
+              <input
+                type="date"
+                value={end}
+                onChange={(e) => setEnd(e.target.value)}
+                className="field"
+              />
+            </label>
+            <TaskActions
+              disabled={!project[0] && !start && !end}
+              operation={{
+                action: "host_begin",
+                kind: "knowledge",
+                full: true,
+                scope: {
+                  project: project[0] || undefined,
+                  start: start || undefined,
+                  end: end || undefined,
+                },
+              }}
             />
-          </fieldset>
-          {policy.error && <p role="alert">{policy.error.message}</p>}
+          </div>
+          <p className="text-xs text-muted">至少选择一个项目或日期。</p>
         </details>
-      )}
+
+        {dashboard && (
+          <details className="hub-card">
+            <summary>
+              AI 自动整理 · {dashboard.ai.enabled ? "已开启" : "未开启"} ·{" "}
+              {dashboard.ai.pending.toLocaleString()} 条待提炼
+            </summary>
+            <p className="text-muted">
+              开启后，用已加载 Archive Desk 技能的 AI 执行同步时，允许当前 AI
+              读取尚未提炼的历史会话并写入摘要、标签和会话要点。可能消耗模型额度。网页和定时同步仅在本机摘录。
+            </p>
+            <fieldset disabled={policy.isPending}>
+              <Toggle
+                label="允许当前 AI 在同步后提炼待处理会话"
+                value={dashboard.ai.enabled}
+                change={(enabled) =>
+                  policy.mutate({ action: "ai_policy", enabled })
+                }
+              />
+            </fieldset>
+            {policy.error && <p role="alert">{policy.error.message}</p>}
+          </details>
+        )}
+      </details>
+
+      {mode === "week" && <HostTask kind="weekly" />}
       <form
-        className="list-filters"
+        className="list-filters knowledge-search"
         onSubmit={(e) => {
           e.preventDefault();
           setQ(draft.trim());
@@ -190,11 +191,22 @@ export default function Knowledge() {
           <input
             type="search"
             aria-label="检索知识"
-            placeholder="搜索项目、关键词、分类或文件"
+            placeholder="项目、关键词或文件"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
           />
         </label>
+        <button
+          type="button"
+          className="act"
+          aria-pressed={filesOnly}
+          onClick={() => {
+            showFiles(!filesOnly);
+            setSkip(0);
+          }}
+        >
+          {filesOnly ? "显示全部来源" : "仅上传文件"}
+        </button>
         <Options
           title="知识范围"
           options={Object.values(modes)}
@@ -221,6 +233,7 @@ export default function Knowledge() {
           className="act"
           onClick={() => {
             setMode("all");
+            showFiles(false);
             setCategory("");
             setSkip(0);
             setDraft("");
@@ -235,54 +248,105 @@ export default function Knowledge() {
       {query.isFetching && <TaskProgress label="正在读取知识" />}
       {data && (
         <>
-          {data.total === 0 && <strong>0 条</strong>}
+          {data.total === 0 && <p className="hub-empty">0 条</p>}
           {data.total > 0 && (
-            <details className="hub-card">
+            <details className="workspace-options distribution">
               <summary>
-                <strong className="float-right tabular-nums">
-                  {data.total} 条
+                <span>
+                  项目与客户端分布 ·{" "}
+                  <span className="whitespace-nowrap">归档趋势</span>
+                </span>
+                <strong className="ml-auto shrink-0 tabular-nums">
+                  {data.total.toLocaleString()} 条
                 </strong>
-                项目与客户端分布 · 归档趋势
               </summary>
-              {Object.entries(data.stats)
-                .filter(([name]) => name !== "分类")
-                .map(([name, items]) => (
-                  <p key={name}>
-                    <b>{name}</b>　
-                    {items.map(([key, n]) => (
-                      <span className="mr-3 inline-block" key={key}>
-                        {name === "项目" ? (
-                          <ProjectLabel path={key} library={library.data} />
-                        ) : (
-                          key
-                        )}{" "}
-                        {n}
-                      </span>
-                    ))}
-                  </p>
-                ))}
+              <div className="distribution-grid">
+                {Object.entries(data.stats)
+                  .filter(([name]) => name !== "分类")
+                  .map(([name, items]) => {
+                    // 归档日按日期倒序，条形比例以各组实际峰值为准。
+                    const peak = Math.max(1, ...items.map(([, n]) => n));
+                    return (
+                      <section key={name} data-group={name}>
+                        <h3>{name}</h3>
+                        <dl>
+                          {items.map(([key, n]) => (
+                            <div key={key}>
+                              <dt>
+                                {name === "项目" ? (
+                                  <ProjectLabel
+                                    path={key}
+                                    library={library.data}
+                                  />
+                                ) : name === "客户端" ? (
+                                  <>
+                                    <ClientIcon source={key} />
+                                    <span
+                                      className="truncate"
+                                      title={clientNames.get(key) || key}
+                                    >
+                                      {clientNames.get(key) || key}
+                                    </span>
+                                  </>
+                                ) : (
+                                  key
+                                )}
+                              </dt>
+                              <dd>
+                                {n.toLocaleString()}
+                                {name !== "项目" && (
+                                  <svg
+                                    width="100%"
+                                    height="3"
+                                    aria-hidden="true"
+                                  >
+                                    {/* 峰值悬殊时用起点标明非零项，条长仍按实际比例绘制。 */}
+                                    {n > 0 && (
+                                      <circle cx="1.5" cy="1.5" r="1.5" />
+                                    )}
+                                    <rect
+                                      width={(n / peak) * 100 + "%"}
+                                      height="3"
+                                      rx="1.5"
+                                    />
+                                  </svg>
+                                )}
+                              </dd>
+                            </div>
+                          ))}
+                        </dl>
+                      </section>
+                    );
+                  })}
+              </div>
             </details>
           )}
           {data.rows.map((r) => (
-            <div className="hub-card" key={r.id}>
-              <div className="hub-row text-xs text-muted">
-                <span>
-                  <ProjectLabel path={r.project} library={library.data} /> ·{" "}
-                  {r.source} · {r.archived?.slice(0, 10)}
-                </span>
-                <span className="ml-auto">{r.ai ? "AI 提炼" : "本地摘录"}</span>
-                <button
-                  disabled={extraction.isPending}
-                  className="text-accent underline"
-                  onClick={() => extract({ id: r.id, signature: r.signature })}
-                >
-                  {r.ai ? "重新提炼此条" : "提炼此条"}
-                </button>
-                <Source id={r.id} />
-              </div>
+            <div className="hub-card knowledge-entry" key={r.id}>
               <h2 title={r.title || ""}>
                 {r.alias || r.aiTitle || sessionTitle(r.title)}
               </h2>
+
+              <div className="hub-row text-xs text-muted">
+                <div className="entry-meta">
+                  <ProjectLabel path={r.project} library={library.data} />
+                  <span>{clientNames.get(r.source) || r.source}</span>
+                  <time>{r.archived?.slice(0, 10)}</time>
+                </div>
+                <span>{r.ai ? "AI 提炼" : "本地摘录"}</span>
+                <details>
+                  <summary>{r.ai ? "重新提炼此条" : "提炼此条"}</summary>
+                  <TaskActions
+                    operation={{
+                      action: "host_begin",
+                      kind: "knowledge",
+                      full: true,
+                      scope: { id: r.id, signature: r.signature },
+                    }}
+                  />
+                </details>
+                <Source id={r.id} />
+              </div>
               <p>{r.summary || "暂无提问"}</p>
               <div className="hub-row">
                 <button

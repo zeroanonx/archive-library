@@ -12,11 +12,13 @@ from contextlib import closing
 from pathlib import Path
 
 from archive_desk.core import desk
-from archive_desk.integrations import origins, sources
+from archive_desk.integrations import sources
 from archive_desk.mcp.schemas import GUARDED, TOOLS, validate
 from archive_desk.paths import BIN
 from archive_desk.services import (
+    ai_queue,
     catalog,
+    cleanup_batches,
     collection,
     explore,
     host_tasks,
@@ -67,8 +69,17 @@ def page(rows, args):
 
 
 def read(db, path, config, key, args):
+    if key == "cleanup_page":
+        db.execute("BEGIN")
+        return cleanup_batches.page(db, **args)
     if key == "jobs":
-        return host_tasks.jobs(db, path, include_reports=True)
+        result = host_tasks.jobs(db, path, include_reports=True)
+        # MCP 概览只返回排队类型与名称，不签发票据或扩大外部宿主领取范围。
+        result["queue"] = [
+            {"kind": row["kind"], "title": row["title"]}
+            for row in ai_queue.pending(db, path).values()
+        ]
+        return result
     if key == "facets":
         return catalog.facets(db)
     if key in ("context", "timeline", "related"):
@@ -88,6 +99,7 @@ def read(db, path, config, key, args):
             for card in catalog.cards(db, kind)
             if (key != "taxonomy" or card["kind"] in ("分类", "标签"))
             and (not args.get("status") or card["status"] == args["status"])
+            and (args.get("status") != "当前有效" or catalog.current(db, card))
             and args.get("q", "").casefold()
             in " ".join(
                 [card["kind"], card["title"], card["body"], *card["aliases"]]
@@ -95,6 +107,8 @@ def read(db, path, config, key, args):
         ]
         result = page(rows, {"limit": 20, **args})
         for card in result["rows"]:
+            if catalog.expired(card):
+                card["expired"] = True
             if card.get("evidence"):
                 card["timeline"] = catalog.timeline(db, card)
         return result
@@ -117,7 +131,7 @@ def read(db, path, config, key, args):
             ),
         }
     if key == "preflight":
-        return origins.preflight(db, path.parent, args)
+        return manage.preflight(db, path.parent, args)
     if key == "insights":
         if "ticket" in args:
             if not args.get("deep") or len(args) != 2:
@@ -241,6 +255,7 @@ def read(db, path, config, key, args):
         if key == "library" and "ticket" in args:
             db.execute("BEGIN")
             result = query(db, "/library", {}, config["name"])
+            result.pop("searches", None)
             versions = {}
             for project, uid, signature in db.execute(
                 "SELECT coalesce(project,''),id,signature FROM tasks ORDER BY id"
@@ -263,6 +278,8 @@ def read(db, path, config, key, args):
                     }
             return result
         result = query(db, "/" + key, args, config["name"])
+        if key == "library":
+            result.pop("searches", None)
         return {"pictures": result} if key == "pictures" else result
     if args.get("source"):
         rows = [
@@ -312,10 +329,13 @@ def preview(key, args):
             "expires_in": 300,
             "message": "尚未执行。向用户展示影响范围，取得明确确认后再提交。",
         }
-    if _pending.pop(token, (None, None))[1] != binding or confirm != phrase:
+    entry = _pending.pop(token, (None, None))
+    if entry[1] != binding or confirm != phrase:
         raise ValueError("预览已过期、参数变化或确认词不符，请重新预览")
     if key in ("delete", "purge", "restore"):
         args["confirm"] = phrase
+        if len(entry) == 3:
+            args["children"] = entry[2]
     return None
 
 
@@ -338,6 +358,10 @@ def call(name, arguments):
                             "confirmation_required": False,
                             "message": "未执行。请剔除阻塞项后重新预览。",
                         }
+                    if check.get("children"):
+                        # 子会话快照只取本次预检结果，不接受调用方扩充。
+                        token = review["token"]
+                        _pending[token] = (*_pending[token], check["children"])
                     review["preflight"] = check
                 except Exception:
                     _pending.pop(review["token"], None)
@@ -409,6 +433,7 @@ def call(name, arguments):
         "related",
         "facets",
         "jobs",
+        "cleanup_page",
         "topics",
         "rules",
         "decisions",

@@ -34,13 +34,10 @@ export default function Diagnostics() {
   });
   return (
     <>
-      <div className="hub-card">
-        <HostTask kind="audit" />
-      </div>
       <p className="text-muted">
         默认增量检查，复用已检查版本的结果。来源状态和本地图片路径会重新核实。
       </p>
-      <div className="hub-card divide-y divide-line">
+      <div className="grid gap-4 lg:grid-cols-2">
         {(
           [
             [
@@ -59,35 +56,45 @@ export default function Diagnostics() {
             ],
           ] as const
         ).map(([route, Icon, title, description, label]) => (
-          <section key={route} className="space-y-3 pb-4 last:pb-0">
-            <div className="hub-row">
+          <section key={route} className="hub-card flex flex-col">
+            <div className="space-y-2">
               <h2 className="flex items-center gap-2 mr-auto">
                 <Icon size={17} />
                 {title}
               </h2>
-              <div className="flex gap-2">
-                <button
-                  className="act primary"
-                  disabled={scan.isPending}
-                  onClick={() => scan.mutate({ route })}
-                >
-                  {label}
-                </button>
-                <button
-                  className="act"
-                  disabled={scan.isPending}
-                  onClick={() => scan.mutate({ route, full: true })}
-                >
-                  全量重查
-                </button>
-              </div>
+              <p className="text-muted">{description}</p>
             </div>
-            <p className="text-muted">{description}</p>
-            <HostTask kind={route} />
+            <div className="hub-row">
+              <button
+                className="act primary"
+                disabled={scan.isPending}
+                onClick={() => scan.mutate({ route })}
+              >
+                {label}
+              </button>
+              <button
+                className="act"
+                disabled={scan.isPending}
+                onClick={() => scan.mutate({ route, full: true })}
+              >
+                全量重查
+              </button>
+            </div>
+            <div className="border-t border-line pt-3 mt-auto">
+              <HostTask kind={route} />
+            </div>
           </section>
         ))}
       </div>
-      {scan.isPending && <TaskProgress label="正在检查知识库" />}
+      {scan.isPending && (
+        <TaskProgress
+          label={
+            scan.variables?.route === "sensitive"
+              ? "正在检查敏感信息"
+              : "正在检查知识库"
+          }
+        />
+      )}
       {scan.error && <p role="alert">{scan.error.message}</p>}
       {data && (
         <section className="hub-card">
@@ -101,7 +108,9 @@ export default function Diagnostics() {
           </p>
           {!!data.skipped && <p>已跳过 {data.skipped} 张外部图片。</p>}
           {data.total > 0 && list.controls}
-          {list.active && !list.matched.length && <p>暂无匹配结果</p>}
+          {list.active && !list.matched.length && (
+            <p className="hub-empty">暂无匹配结果</p>
+          )}
           <div className="hub-list">
             {list.page.map((r, i) => (
               <div key={i} className="hub-row">
@@ -109,13 +118,19 @@ export default function Diagnostics() {
                   <b>{r.kind}</b>　{r.reason}
                   <p className="text-muted text-xs">{r.id}</p>
                 </div>
-                {r.id && r.kind !== "孤立记录" && <Source id={r.id} />}
+                {r.id && r.kind !== "孤立记录" && (
+                  <Source id={r.id} line={r.line} />
+                )}
               </div>
             ))}
           </div>
           {list.pager}
         </section>
       )}
+      <section className="hub-card">
+        <h2>知识质量</h2>
+        <HostTask kind="audit" />
+      </section>
       <Metrics />
     </>
   );

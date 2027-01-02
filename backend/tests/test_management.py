@@ -1,9 +1,12 @@
+import base64
+import io
 import json
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import zipfile
 from contextlib import closing
@@ -14,14 +17,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from archive_desk.api import viewer
 from archive_desk.core import desk
 from archive_desk.integrations import sources
-from archive_desk.mcp import mcp_tools
+from archive_desk.mcp import mcp_server, mcp_tools
 from archive_desk.services import (
+    ai_queue,
     collection,
+    documents,
     host_tasks,
     insights,
     maintenance,
     manage,
     review_queue,
+    uploads,
 )
 
 
@@ -100,6 +106,609 @@ class ManagementTest(unittest.TestCase):
         self.index = self.root / "session_index.jsonl"
         self.index.write_text(json.dumps({"id": uid}) + '\n{"id":"keep"}\n')
         return path
+
+    def test_documents_sync_and_recovery(self):
+        raw = b"<html><head><title>ignore</title></head><p>First</p><script>ignored()</script><p>Second</p></html>"
+        doc = self.act(
+            "import_document",
+            name="source.html",
+            content=base64.b64encode(raw).decode(),
+        )
+        self.act("sync")
+        row = self.rows()[0]
+        self.assertEqual(row["signature"], doc["signature"])
+        self.assertEqual(documents.original(self.db, self.home, doc["id"]), raw)
+        self.assertEqual(row["title"], "source.html")
+        self.assertEqual(
+            self.db.execute("SELECT body FROM entries").fetchone()[0], "First\n\nSecond"
+        )
+        original = Path(self.db.execute("SELECT file FROM tasks").fetchone()[0])
+        self.assertEqual(
+            base64.b64decode(
+                json.loads(original.read_text().splitlines()[0])["original"]
+            ),
+            raw,
+        )
+        self.act("trash", rows=[row])
+        self.assertTrue(original.exists())
+        self.act("recover", rows=[row], trash=True)
+        self.assertTrue(self.rows())
+        self.assertFalse(self.act("delete", rows=[row], confirm="删除 1")["failed"])
+        self.assertFalse(original.exists())
+
+    def test_document_folder(self):
+        folder = self.home / "待导入" / "材料"
+        folder.mkdir(parents=True)
+        file = folder / "source.md"
+        file.write_text("v1")
+        (folder / ".hidden.txt").write_text("hidden")
+        (folder / "linked.txt").symlink_to(file)
+        self.act("sync")
+        self.assertFalse(self.rows())
+        self.act("document_folder", enabled=True)
+        self.act("sync")
+        self.act("sync")
+        self.assertEqual(len(uploads.listing(self.home, {})["rows"]), 1)
+        file.write_text("v2")
+        self.act("sync")
+        self.assertEqual(len(uploads.listing(self.home, {})["rows"]), 2)
+        file.unlink()
+        self.act("sync")
+        self.assertEqual(len(uploads.listing(self.home, {})["rows"]), 2)
+        self.act("document_folder", enabled=False)
+        file.write_text("v3")
+        self.act("sync")
+        self.assertEqual(len(uploads.listing(self.home, {})["rows"]), 2)
+
+        self.assertFalse(self.rows())
+
+    def test_review_schedule(self):
+        self.act("personal_write", name="记录.md", content="资料")
+        self.act("review_schedule", enabled=True)
+        for kind in ("audit", "remember", "synthesis"):
+            task = host_tasks.read(self.path, kind)
+            self.assertTrue(task["dispatch"])
+            for state in ("running", "done"):
+                self.act(
+                    "feedback",
+                    kind=kind,
+                    ticket=task["ticket"],
+                    state=state,
+                    report="状态",
+                )
+        self.act("sync")
+        self.assertNotIn("prompt", self.act("next_task"))
+        self.act("personal_write", name="补充.md", content="新内容")
+        self.act("sync")
+        self.assertIn("prompt", self.act("next_task"))
+        self.act("review_schedule", enabled=False)
+        self.assertNotIn("prompt", self.act("next_task"))
+
+    def test_merge_cards(self):
+        refs = []
+        for title in ("一", "二"):
+            result = self.act(
+                "save_card",
+                card={
+                    "kind": "专题",
+                    "title": title,
+                    "status": "待验证",
+                    "body": title,
+                    "ids": [],
+                    "paths": [],
+                    "aliases": [title],
+                },
+            )
+            refs.append({"key": result["key"], "revision": 1})
+        with self.assertRaises(ValueError):
+            self.act(
+                "merge_cards",
+                members=[refs[0], dict(refs[1], revision=2)],
+                title="整理",
+                body="汇总",
+            )
+        self.act("merge_cards", members=refs, title="整理", body="汇总")
+        self.assertEqual(
+            self.db.execute("SELECT COUNT(*) FROM card_history").fetchone()[0], 2
+        )
+        saved = [json.loads(r[0]) for r in self.db.execute("SELECT data FROM cards")]
+        self.assertEqual({i["status"] for i in saved}, {"待验证", "已被替代"})
+
+    def test_default_knowledge_area(self):
+        self.act("import_document", name="旧资料.md", content="YWJj")
+        self.act("personal_write", name="个人.md", content="个人")
+        self.assertEqual(viewer.query(self.db, "/personal", {}, "test")["total"], 1)
+        self.assertEqual(
+            viewer.query(self.db, "/insights", {"area": "public"}, "test")["total"], 1
+        )
+        self.assertEqual(viewer.query(self.db, "/insights", {}, "test")["total"], 2)
+
+    def test_copy_task_then_enqueue(self):
+        queue = ai_queue.Queue(self.path)
+        host = self.act("host_begin", kind="weekly", delivery="copy")
+        self.assertIn("archive_feedback", host["prompt"])
+        self.act("write_document", name="文档.md", content="批量测试")
+        batch = self.act("upload_batch", delivery="copy")
+        self.assertIn("archive_upload_read", batch["prompt"])
+        self.assertNotIn("ticket", self.act("next_task"))
+        self.assertFalse(queue.listing(self.db)["rows"])
+        ids = host["taskIds"] + batch["taskIds"]
+        self.act("deliver_task", ids=ids, delivery="queue")
+        self.assertEqual(queue.listing(self.db, summary=True)["count"], 2)
+        self.assertEqual(
+            self.act("deliver_task", ids=host["taskIds"], delivery="copy")["prompt"],
+            host["prompt"],
+        )
+        self.assertEqual(queue.listing(self.db, summary=True)["count"], 2)
+        self.act(
+            "job_control",
+            kind="weekly",
+            mode="cancel",
+            expires=host_tasks.read(self.path, "weekly")["expires"],
+        )
+        with self.assertRaises(ValueError):
+            self.act("deliver_task", ids=ids, delivery="queue")
+        self.assertEqual(queue.listing(self.db, summary=True)["count"], 1)
+
+    def test_cancel_queue_snapshot(self):
+        self.seed_review_queue()
+        _, ticket = self.start_cleanup("review")
+        queue = ai_queue.Queue(self.path)
+        self.act("host_begin", kind="weekly")
+        self.act("write_document", name="样例.md", content="保留原件")
+        self.act("upload_batch")
+        ids = {r["kind"]: r["id"] for r in queue.listing(self.db)["rows"]}
+        self.assertEqual(ids["review"], ai_queue.fingerprint(ticket))
+        self.assertEqual(
+            self.act("cancel_tasks", ids=[ids["upload"]])["taskIds"], [ids["upload"]]
+        )
+        staged = uploads.listing(self.home, {})["rows"]
+        self.assertEqual(len(staged), 1)
+        self.assertFalse(staged[0]["waiting"])
+        self.act("upload_batch")
+        self.act("host_begin", kind="health")
+        task = host_tasks.read(self.path, "weekly")
+        self.act(
+            "feedback",
+            kind="weekly",
+            ticket=task["ticket"],
+            state="running",
+            report="读取中",
+        )
+        with self.assertRaises(ValueError):
+            self.act("cancel_tasks", ids=[ids["weekly"]] * 2)
+        result = self.act("cancel_tasks", ids=list(ids.values()))
+        self.assertEqual(set(result["taskIds"]), {ids["review"], ids["weekly"]})
+        self.assertEqual(host_tasks.read(self.path, "weekly")["state"], "cancelled")
+        self.assertEqual(
+            {r["kind"] for r in queue.listing(self.db)["rows"]}, {"upload", "health"}
+        )
+        with self.assertRaises(ValueError):
+            self.act(
+                "feedback",
+                kind="weekly",
+                ticket=task["ticket"],
+                state="done",
+                report="完成",
+            )
+
+    def test_cancel_running_and_continue_queue(self):
+        for kind in ("weekly", "health"):
+            self.act("host_begin", kind=kind)
+        queue = ai_queue.Queue(self.path)
+        rows = queue.listing(self.db)["rows"]
+        ids = [r["id"] for r in rows]
+        started = threading.Event()
+        workers = []
+        called = []
+
+        def run(binary, uid, row, delegate):
+            workers.append(threading.current_thread())
+            called.append(uid)
+            if uid == ids[0]:
+                started.set()
+                row["stop"].wait(4)
+            return ""
+
+        with (
+            patch.object(ai_queue, "executable", return_value="codex"),
+            patch.object(ai_queue, "invoke", run),
+        ):
+            queue.start(self.db, {"ids": ids})
+            self.assertTrue(started.wait(3))
+            queue.stop(self.act("cancel_tasks", ids=ids[:1])["taskIds"])
+            workers[0].join(5)
+        self.assertEqual(called, ids)
+        listing = queue.listing(self.db)
+        self.assertFalse(listing["active"])
+        self.assertEqual([r["id"] for r in listing["results"]], ids[1:])
+
+    def test_web_queue_claim_and_receipts(self):
+        self.act("host_begin", kind="weekly")
+        self.act("host_begin", kind="health")
+        self.act("write_document", name="样例.md", content="未自动发布")
+        self.act("upload_batch")
+        queue = ai_queue.Queue(self.path)
+        listing = queue.listing(self.db)
+        ids = {r["kind"]: r["id"] for r in listing["rows"]}
+        self.assertEqual(set(ids), {"weekly", "health", "upload"})
+        self.assertNotIn("ticket", json.dumps(listing))
+        prompt = queue.start(
+            self.db, {"action": "queue_prompt", "ids": [ids["upload"]]}
+        )["prompt"]
+        self.assertIn("archive_upload_read", prompt)
+        self.assertNotIn("archive_feedback", prompt)
+        with self.assertRaises(ValueError):
+            self.act("dispatch", kind="weekly", id=ids["health"])
+        self.act("dispatch", kind="weekly", id=ids["weekly"])
+        self.assertTrue(host_tasks.read(self.path, "weekly")["dispatch"])
+        started = threading.Event()
+        proceed = threading.Event()
+        called = []
+        workers = []
+
+        def run(binary, uid, row, delegate):
+            workers.append(threading.current_thread())
+            called.append(row["kind"])
+            started.set()
+            proceed.wait(5)
+            if row["kind"] == "weekly":
+                for state in ("running", "done"):
+                    self.act(
+                        "feedback",
+                        kind=row["kind"],
+                        ticket=row["ticket"],
+                        state=state,
+                        report="完成",
+                    )
+            return "模型自称已完成"
+
+        with (
+            patch.object(ai_queue, "executable", return_value="codex"),
+            patch.object(ai_queue, "invoke", run),
+        ):
+            with self.assertRaises(ValueError):
+                queue.start(self.db, {"ids": [ids["health"], ids["health"]]})
+            queue.start(self.db, {"ids": [ids["weekly"], ids["health"], ids["upload"]]})
+            try:
+                self.assertTrue(started.wait(3))
+                self.assertNotIn("ticket", self.act("next_task"))
+                with self.assertRaises(ValueError):
+                    queue.start(self.db, {"ids": [ids["upload"]]})
+                self.act(
+                    "job_control",
+                    mode="cancel",
+                    kind="health",
+                    expires=host_tasks.read(self.path, "health")["expires"],
+                )
+            finally:
+                proceed.set()
+                workers[0].join(5)
+            self.assertEqual(called, ["weekly", "upload"])
+            listing = queue.listing(self.db)
+            self.assertFalse(listing["active"])
+            self.assertEqual([r["kind"] for r in listing["rows"]], ["upload"])
+            self.assertIn("未收到", listing["results"][0]["status"])
+            self.assertEqual(listing["results"][1]["status"], "已完成")
+            with self.assertRaises(ValueError):
+                queue.start(self.db, {"ids": [ids["health"]]})
+
+    def test_web_queue_scope(self):
+        scope = mcp_server.Namespace(
+            kind="review", delegate=False, queue=ai_queue.fingerprint("sample")
+        )
+        req = {"id": 1, "jsonrpc": "2.0", "method": "tools/list"}
+        tools = mcp_server.handle(req, full=True, scope=scope)["result"]["tools"]
+        self.assertEqual(
+            {r["name"] for r in tools},
+            {"archive_cleanup_propose", "archive_cleanup_page", "archive_messages"},
+        )
+        req.update(
+            method="tools/call",
+            params={
+                "name": "archive_cleanup_apply",
+                "arguments": {"ticket": "other", "page": 1},
+            },
+        )
+        self.assertIn("error", mcp_server.handle(req, full=True, scope=scope))
+        scope.delegate = True
+        self.assertTrue(
+            mcp_server.handle(req, full=True, scope=scope)["result"]["isError"]
+        )
+        self.assertNotIn("archive_delete", ai_queue.queue_tools("execute", False))
+
+    def test_upload_queue(self):
+        doc = self.act(
+            "stage_document",
+            name="x.md",
+            content=base64.b64encode("保留\n\n去掉".encode()).decode(),
+        )
+        ref = {k: doc[k] for k in ("id", "signature")}
+        self.assertFalse(self.rows())
+        self.assertEqual(len(uploads.listing(self.home, {"q": "去掉"})["rows"]), 1)
+        self.assertNotIn("ticket", self.act("next_task"))
+        self.act("upload_batch")
+        ticket = self.act("next_task")["ticket"]
+        self.assertEqual(self.act("upload_read", ticket=ticket)["messages"][0][0], 2)
+        with self.assertRaises(ValueError):
+            self.act("upload_publish", **ref, area="public")
+        note = {
+            "review": {
+                "decision": "保留",
+                "confidence": 90,
+                "reason": "重复",
+                "flags": [],
+                "paragraphs": [{"line": 2, "part": 2, "reason": "冗余"}],
+            },
+            "category": "资料",
+            "summary": "摘要",
+            "keywords": [],
+            "tags": [],
+            "files": [],
+            "conclusion": "保留",
+            "facts": [{"kind": "依据", "line": 2, "text": "保留"}],
+        }
+        self.act("upload_result", ticket=ticket, note=note)
+        with self.assertRaises(ValueError):
+            self.act("upload_result", ticket=ticket, note=note)
+        plan = uploads.listing(self.home, {})["rows"][0]["plan"]
+        with self.assertRaises(ValueError):
+            self.act("upload_publish", **ref, area="personal", plan=plan)
+        self.act("upload_publish", **ref, area="personal", plan=plan, accept=True)
+        self.assertEqual(
+            self.db.execute("SELECT mode FROM reading_plans").fetchone()[0], "accept"
+        )
+        self.assertFalse(uploads.listing(self.home, {})["rows"])
+        self.assertEqual(
+            documents.original(self.db, self.home, ref["id"]), "保留\n\n去掉".encode()
+        )
+        for text in ("x.md", "去掉"):
+            hit = mcp_server.query({"question": text})["tasks"][0]
+            self.assertEqual(hit["original"], {"name": "x.md", "id": ref["id"]})
+        self.assertEqual(self.act("edit_text", previous=ref)["text"], "保留\n\n去掉")
+        self.act("personal_write", name="x.md", previous=ref, content="新版")
+        self.act("write_document", name="import.md", content="外部")
+        other = uploads.listing(self.home, {})["rows"][0]
+        self.act(
+            "upload_publish",
+            area="public",
+            **{k: other[k] for k in ("id", "signature", "plan")},
+        )
+        self.act("sync")
+        self.assertEqual(viewer.query(self.db, "/personal", {}, "test")["total"], 2)
+        self.assertEqual(
+            viewer.query(self.db, "/personal", {"area": "public"}, "test")["total"], 1
+        )
+        with self.assertRaises(ValueError):
+            self.act("edit_text", previous=other)
+
+    def test_body_filters(self):
+        for text in (b"apple banana", b"apple pear", b"banana"):
+            self.act(
+                "import_document",
+                name="fruit.txt",
+                content=base64.b64encode(text).decode(),
+            )
+        for where, count in [
+            ({"must": "apple|banana"}, 1),
+            ({"anyOf": "pear|banana"}, 3),
+            ({"must": "apple", "exclude": "pear"}, 1),
+        ]:
+            self.assertEqual(
+                viewer.query(self.db, "/explore", where, "test")["total"], count
+            )
+
+    def test_draft_filter(self):
+        self.act("import_document", name="a.md", project="A", content="YWJj")
+        doc = self.act("import_document", name="b.md", project="B", content="eHl6")
+        self.act(
+            "host_begin",
+            kind="ask",
+            question="问题",
+            draft=True,
+            questionScope={"filters": {"project": "A"}},
+        )
+        task = host_tasks.read(self.path, "ask")
+        args = {"kind": "ask", "ticket": task["ticket"], "report": "状态"}
+        self.act("feedback", **args, state="running")
+        with self.assertRaises(ValueError):
+            self.act(
+                "feedback",
+                **args,
+                state="done",
+                answer="摘要",
+                evidence=[{"id": doc["id"], "signature": doc["signature"], "line": 2}],
+            )
+
+    def test_answer_decision(self):
+        doc = self.act("import_document", name="proof.md", content="YWJj")
+        ref = {"id": doc["id"], "signature": doc["signature"], "line": 2}
+        for allowed in (False, True):
+            self.act(
+                "host_begin",
+                kind="ask",
+                question="问题",
+                draft=allowed,
+                questionScope={"ids": [doc["id"]]},
+            )
+            task = host_tasks.read(self.path, "ask")
+            args = {"kind": "ask", "ticket": task["ticket"], "report": "状态"}
+            self.act("feedback", **args, state="running")
+            with self.assertRaises(ValueError):
+                self.act(
+                    "feedback",
+                    **args,
+                    state="done",
+                    answer="摘要",
+                    evidence=[dict(ref, line=999)],
+                )
+            if not allowed:
+                with self.assertRaises(ValueError):
+                    self.act(
+                        "feedback", **args, state="done", answer="摘要", evidence=[ref]
+                    )
+                self.act("feedback", **args, state="done")
+                continue
+            self.act("feedback", **args, state="done", answer="摘要", evidence=[ref])
+            with self.assertRaises(ValueError):
+                self.act("host_begin", kind="ask", question="新问题")
+            self.assertEqual(
+                host_tasks.public_task(self.db, self.path, "ask")["answerDraft"][
+                    "evidence"
+                ],
+                [ref],
+            )
+            self.act("answer_decision", ticket=task["ticket"], accept=True)
+            with self.assertRaises(ValueError):
+                self.act("answer_decision", ticket=task["ticket"], accept=True)
+            self.assertEqual(
+                self.db.execute("SELECT COUNT(*) FROM cards").fetchone()[0], 1
+            )
+
+    def test_office_documents(self):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as z:
+            z.writestr(
+                "xl/workbook.xml",
+                '<workbook xmlns:r="urn:r"><sheet name="记录" r:id="a"/></workbook>',
+            )
+            z.writestr(
+                "xl/_rels/workbook.xml.rels",
+                '<rels><r Id="a" Target="worksheets/sheet1.xml"/></rels>',
+            )
+            z.writestr("xl/sharedStrings.xml", "<sst><si><t>备注</t></si></sst>")
+            z.writestr(
+                "xl/worksheets/sheet1.xml",
+                '<sheet><row><c r="A1" t="s"><v>0</v></c><c r="B1"><v>35</v></c></row></sheet>',
+            )
+            for i in (10, 2):
+                z.writestr(f"ppt/slides/slide{i}.xml", f"<slide><t>内容{i}</t></slide>")
+        self.assertEqual(
+            documents.extract(data.getvalue(), ".xlsx"), "记录 · A1=备注 | B1=35"
+        )
+        self.assertEqual(
+            documents.extract(data.getvalue(), ".pptx"),
+            "幻灯片 1\n内容2\n\n幻灯片 2\n内容10",
+        )
+        with self.assertRaises(ValueError):
+            documents.extract(b"bad", ".xlsx")
+
+    def test_organize_scope(self):
+        doc = self.act("import_document", name="x.md", project="", content="YWJj")
+        self.act("import_document", name="y.md", project="", content="eHl6")
+        row = {k: doc[k] for k in ("id", "signature")}
+        for bad in (None, [], [dict(row, signature="stale")]):
+            with self.assertRaises(ValueError):
+                self.act("organize", documents=bad)
+        result = self.act("organize", documents=[row, row])
+        with self.assertRaises(ValueError):
+            self.act("organize")
+        for kind in ("cleanup", "knowledge"):
+            task = host_tasks.read(self.path, kind)
+            self.assertIn(task["ticket"], result["prompt"])
+            self.assertTrue(task["incremental"])
+            self.assertEqual(task["rows"], [row])
+            self.assertNotIn("archive_sessions", task["prompt"])
+            args = {"kind": kind, "ticket": task["ticket"]}
+            self.act("feedback", **args, state="running", report="开始")
+            self.assertEqual(
+                host_tasks.selected(self.db, self.path, task["ticket"])["remaining"], 1
+            )
+            note = (
+                {
+                    "review": {
+                        "decision": "保留",
+                        "confidence": 90,
+                        "flags": [],
+                        "reason": "有用",
+                    }
+                }
+                if kind == "cleanup"
+                else {
+                    "summary": "测试",
+                    "conclusion": "无",
+                    "keywords": [],
+                    "files": [],
+                    "category": "参考",
+                    "tags": [],
+                    "facts": [],
+                }
+            )
+            self.act("annotate", **args, **row, note=note)
+            self.act("feedback", **args, state="done", report="完成")
+        self.assertNotIn("prompt", self.act("organize", documents=[row]))
+        self.assertIn("prompt", self.act("organize"))
+
+    def test_document_plan(self):
+        text = "结论\n\n多余\n\n~~~\n示例\n\n代码\n~~~\n\n结尾"
+        upload = {
+            "name": "知识.md",
+            "project": "项目",
+            "content": base64.b64encode(text.encode()).decode(),
+        }
+        with self.assertRaises(ValueError):
+            self.act("import_document", **{**upload, "name": "../x.md"})
+        doc = self.act("import_document", **upload)
+        with self.assertRaises(ValueError):
+            self.act("import_document", **upload)
+        row = {k: doc[k] for k in ("id", "signature")}
+        for kind in ("cleanup", "knowledge"):
+            self.act("host_begin", kind=kind, full=True, documents=[row])
+            self.assertEqual(
+                host_tasks.public_task(self.db, self.path, kind)["rows"], [row]
+            )
+        self.assertTrue(review_queue.pending(self.db, "knowledge"))
+        review = {
+            "decision": "保留",
+            "confidence": 90,
+            "flags": [],
+            "reason": "结论有用",
+            "paragraphs": [{"line": 2, "part": 2, "reason": "重复"}],
+        }
+        with self.assertRaises(ValueError):
+            insights.save(
+                self.db,
+                dict(
+                    row,
+                    note={
+                        "review": {
+                            **review,
+                            "paragraphs": [{"line": 2, "part": 5, "reason": "不存在"}],
+                        }
+                    },
+                ),
+            )
+        insights.save(self.db, dict(row, note={"review": review}))
+
+        def candidates():
+            with self.db:
+                return viewer.query(self.db, "/cleanup", {}, "test")["rows"]
+
+        plan = candidates()[0]["review"]["plan"]
+
+        def messages(**kwargs):
+            return viewer.query(
+                self.db, "/messages", dict(id=row["id"], **kwargs), "test"
+            )[0]
+
+        self.assertEqual(len(messages(plan=plan)["parts"]), 4)
+        self.assertNotIn("hidden", messages(paragraphs="1"))
+        for extra in ({"parts": [1]}, {"signature": "old"}, {"plan": "bad"}):
+            with self.assertRaises(ValueError):
+                self.act(
+                    "paragraphs", **{**row, "mode": "accept", "plan": plan, **extra}
+                )
+        for mode in ("reject", "accept"):
+            self.act("paragraphs", **row, mode=mode, plan=plan)
+            self.assertFalse(candidates())
+            self.assertEqual(messages()["body"], text)
+            self.assertEqual(
+                messages(paragraphs="1").get("hidden", []),
+                [2] if mode == "accept" else [],
+            )
+            self.act("paragraphs", **row, mode="undo", plan=plan)
+            self.assertNotIn("hidden", messages(paragraphs="1"))
+        self.assertTrue(review_queue.pending(self.db, "knowledge"))
 
     def test_bulk_trash_recover_over_500(self):
         self.db.executemany(
@@ -431,6 +1040,343 @@ class ManagementTest(unittest.TestCase):
         self.assertEqual(review_queue.status(self.db)["pending"], 1)
         self.assertNotEqual(review_queue.host_task(self.db)["id"], item["id"])
 
+    def cleanup_list(self):
+        result = viewer.query(self.db, "/cleanup", {}, "test")
+        self.db.rollback()
+        return result
+
+    def start_cleanup(self, kind):
+        batch = self.act(
+            "cleanup_begin", kind=kind, snapshot=self.cleanup_list()["snapshot"]
+        )["id"]
+        return batch, self.db.execute(
+            "SELECT ticket FROM cleanup_batches WHERE batch=?", (batch,)
+        ).fetchone()[0]
+
+    def test_cleanup_batches_mcp(self):
+        root = self.home / "inbox/demo"
+        root.mkdir(parents=True)
+        for i in range(23):
+            (root / f"session{i}.jsonl").write_text(
+                json.dumps({"role": "user", "content": "需求\n\n重复"}) + "\n"
+            )
+        self.act("sync")
+        rows = review_queue.pending(self.db)
+        for i, r in enumerate(rows):
+            review = {
+                "decision": "建议清理" if i else "保留",
+                "reason": "第 1 行",
+                "flags": [],
+                "confidence": 92,
+            }
+            if not i:
+                review.update(
+                    retain="需求", paragraphs=[{"line": 1, "part": 2, "reason": "重复"}]
+                )
+            self.act(
+                "annotate",
+                id=r["id"],
+                signature=r["signature"],
+                note={"review": review},
+            )
+        batch, ticket = self.start_cleanup("execute")
+        self.act("cleanup_control", mode="pause", id=batch)
+        with self.assertRaises(ValueError):
+            mcp_tools.call("archive_cleanup_page", {"ticket": ticket})
+        self.act("cleanup_control", mode="resume", id=batch)
+        page = mcp_tools.call("archive_cleanup_page", {"ticket": ticket})
+        self.assertEqual(len(page["rows"]), 20)
+        args = {"ticket": ticket, "page": page["page"]}
+        with self.assertRaises(ValueError):
+            mcp_tools.call(
+                "archive_cleanup_apply",
+                dict(args, decisions=[{"n": 1, "mode": "trash"}]),
+            )
+        result = mcp_tools.call("archive_cleanup_apply", args)
+        self.assertEqual(result["remaining"], 3)
+        with self.assertRaises(ValueError):
+            mcp_tools.call("archive_cleanup_apply", args)
+        page = mcp_tools.call("archive_cleanup_page", {"ticket": ticket})
+        result = mcp_tools.call(
+            "archive_cleanup_apply", {"ticket": ticket, "page": page["page"]}
+        )
+        self.assertEqual(result["counts"], {"trash": 22, "partial": 1})
+        self.assertEqual(len(self.rows(True)), 22)
+        self.assertEqual(self.cleanup_list()["total"], 0)
+        self.assertEqual(
+            self.db.execute("SELECT count(*) FROM reading_plans").fetchone()[0], 1
+        )
+        self.act("cleanup_undo", id=batch)
+        self.assertEqual(self.cleanup_list()["total"], 23)
+        self.assertEqual(len(self.rows(True)), 0)
+        with self.assertRaises(ValueError):
+            self.act("cleanup_undo", id=batch)
+
+    def test_review_summary_across_407_remaining(self):
+        self.seed_review_queue()
+        with self.db:
+            self.db.execute("DELETE FROM tasks")
+            for n in range(467):
+                uid = f"sample:{n:03}"
+                self.db.execute(
+                    "INSERT INTO tasks(id,signature,title) VALUES(?,?,?)",
+                    (uid, uid, uid),
+                )
+                self.db.execute(
+                    "INSERT INTO insights(id,signature,note,cleanup) SELECT ?,?,note,cleanup FROM insights WHERE cleanup IS NOT NULL LIMIT 1",
+                    (uid, uid),
+                )
+        batch, ticket = self.start_cleanup("review")
+
+        def call(tool, **args):
+            return mcp_tools.call(
+                "archive_cleanup_" + tool, dict(ticket=ticket, **args)
+            )
+
+        for start in (1, 21, 41):
+            call(
+                "apply",
+                page=start,
+                decisions=[{"n": i, "mode": "keep"} for i in range(start, start + 20)],
+            )
+        cursor = 0
+        seen = []
+        while True:
+            page = call("page", after=cursor, limit=50)
+            self.assertEqual((page["page"], page["remaining"]), (61, 407))
+            seen.extend(r["n"] for r in page["rows"])
+            summary = call(
+                "propose",
+                suggestions=[
+                    {
+                        "n": r["n"],
+                        "mode": "trash" if r["n"] == 467 else "skip",
+                        "reason": "重复或证据不足",
+                    }
+                    for r in page["rows"]
+                ],
+            )
+            cursor = page["nextAfter"]
+            if cursor is None:
+                break
+            self.assertNotIn("proposal", summary)
+        self.assertEqual(seen, list(range(61, 468)))
+        self.assertEqual(len(self.rows(True)), 0)
+        self.assertEqual(summary["groups"]["trash"], [467])
+        updated = call(
+            "propose", suggestions=[{"n": 61, "mode": "keep", "reason": "保留独有信息"}]
+        )
+        with self.assertRaises(ValueError):
+            call("apply", page=61, proposal=summary["proposal"])
+        result = call("apply", page=61, proposal=updated["proposal"])
+        self.assertEqual(result["remaining"], 0)
+        self.assertEqual(result["counts"], {"keep": 61, "skip": 405, "trash": 1})
+        self.act("cleanup_undo", id=batch)
+        self.assertEqual(self.cleanup_list()["total"], 467)
+
+    def test_cleanup_human_scope(self):
+        self.seed_review_queue()
+        r = review_queue.pending(self.db)[0]
+        review = {"decision": "复核", "reason": "未确认", "flags": [], "confidence": 55}
+        self.act(
+            "annotate", id=r["id"], signature=r["signature"], note={"review": review}
+        )
+        batch, ticket = self.start_cleanup("review")
+        args = {"ticket": ticket, "page": 1}
+        for ds in ([], [{"n": 3, "mode": "trash"}], [{"n": 1, "mode": "keep"}] * 2):
+            with self.assertRaises(ValueError):
+                mcp_tools.call("archive_cleanup_apply", dict(args, decisions=ds))
+        result = mcp_tools.call(
+            "archive_cleanup_apply",
+            dict(args, decisions=[{"n": 1, "mode": "keep"}, {"n": 2, "mode": "skip"}]),
+        )
+        self.assertEqual(result["counts"], {"keep": 1, "skip": 1})
+        self.assertEqual(self.cleanup_list()["total"], 1)
+        self.act("cleanup_undo", id=batch)
+        self.assertEqual(self.cleanup_list()["total"], 2)
+        batch, ticket = self.start_cleanup("review")
+        self.act("cleanup_control", mode="cancel", id=batch)
+        with self.assertRaises(ValueError):
+            mcp_tools.call(
+                "archive_cleanup_apply",
+                {"ticket": ticket, "page": 1, "decisions": [{"n": 1, "mode": "trash"}]},
+            )
+
+    def test_cleanup_changed_preview_and_protection(self):
+        self.seed_review_queue()
+        original = self.cleanup_list()
+        review = {
+            "decision": "建议清理",
+            "reason": "第1行",
+            "flags": [],
+            "confidence": 95,
+        }
+        rows = [dict(r) for r in self.db.execute("SELECT id,signature FROM tasks")]
+        for row in rows:
+            self.act("annotate", **row, full=True, note={"review": review})
+        with self.assertRaises(ValueError):
+            self.act("cleanup_begin", kind="execute", snapshot=original["snapshot"])
+        _, ticket = self.start_cleanup("execute")
+        self.act("cleanup_choice", **rows[0], value="never")
+        self.act(
+            "annotate",
+            **rows[1],
+            full=True,
+            note={"review": dict(review, reason="新建议")},
+        )
+        result = mcp_tools.call("archive_cleanup_apply", {"ticket": ticket, "page": 1})
+        self.assertEqual(result["counts"], {"stale": 2})
+        self.assertEqual(len(self.rows(True)), 0)
+        self.assertEqual([r["scope"] for r in self.cleanup_list()["rows"]], ["review"])
+
+    def test_cleanup_worklist_ignores_new_versions_and_advances_past_unavailable(self):
+        self.seed_review_queue()
+        self.act("host_begin", kind="cleanup")
+        task = host_tasks.read(self.path, "cleanup")
+        scope = {"kind": "cleanup", "ticket": task["ticket"]}
+        self.act("feedback", state="running", report="开始", **scope)
+        self.assertEqual(len(task["rows"]), 1)
+        self.act("trash", rows=task["rows"])
+        with self.db:
+            self.db.execute("UPDATE insights SET cleanup=NULL")
+        item = host_tasks.selected(self.db, self.path, scope["ticket"])
+        self.assertTrue(item["unavailable"])
+        self.assertNotIn("messages", item)
+        self.act(
+            "feedback",
+            state="running",
+            report="会话已回收",
+            failedRow=task["rows"][0],
+            **scope,
+        )
+        self.assertEqual(
+            host_tasks.selected(self.db, self.path, scope["ticket"])["remaining"], 0
+        )
+        self.assertEqual(len(review_queue.pending(self.db)), 1)
+
+    def test_cleanup_link_and_human_plan(self):
+        self.seed_review_queue()
+        with self.db:
+            self.db.execute(
+                "UPDATE entries SET body='保留'||char(10)||char(10)||'重复'"
+            )
+        first, second = [
+            dict(r) for r in self.db.execute("SELECT id,signature FROM tasks")
+        ]
+        review = {
+            "decision": "建议清理",
+            "confidence": 90,
+            "reason": "第 1 行",
+            "flags": [],
+        }
+        self.act(
+            "annotate",
+            **first,
+            full=True,
+            note={"review": dict(review, duplicateOf=second["id"])},
+        )
+        self.act("annotate", **second, full=True, note={"review": review})
+        self.assertEqual([i["id"] for i in self.cleanup_list()["rows"]], [first["id"]])
+        batch, ticket = self.start_cleanup("execute")
+        self.act("trash", rows=[second])
+        result = mcp_tools.call("archive_cleanup_apply", {"ticket": ticket, "page": 1})
+        self.assertEqual(result["counts"], {"stale": 1})
+        self.assertEqual(self.cleanup_list()["rows"][0]["scope"], "review")
+        self.act(
+            "annotate",
+            **first,
+            full=True,
+            note={
+                "review": dict(
+                    review,
+                    decision="复核",
+                    paragraphs=[{"line": 1, "part": 2, "reason": "重复"}],
+                )
+            },
+        )
+        batch, ticket = self.start_cleanup("review")
+        result = mcp_tools.call(
+            "archive_cleanup_apply",
+            {"ticket": ticket, "page": 1, "decisions": [{"n": 1, "mode": "partial"}]},
+        )
+        self.assertEqual(result["counts"], {"partial": 1})
+        self.act("cleanup_undo", id=batch)
+        self.assertEqual(self.cleanup_list()["total"], 1)
+
+    def test_cleanup_undo_does_not_touch_later_trash(self):
+        self.seed_review_queue()
+        item = self.cleanup_list()["rows"][0]
+        row = {k: item[k] for k in ("id", "signature")}
+        batch, ticket = self.start_cleanup("review")
+        mcp_tools.call(
+            "archive_cleanup_apply",
+            {"ticket": ticket, "page": 1, "decisions": [{"n": 1, "mode": "trash"}]},
+        )
+        self.act("recover", trash=True, rows=[row])
+        self.act("trash", rows=[row])
+        with self.assertRaises(ValueError):
+            self.act("cleanup_undo", id=batch)
+        self.assertEqual(len(self.rows(True)), 1)
+
+    def test_cleanup_recheck_uses_current_review_decision_only(self):
+        self.seed_review_queue()
+        self.db.rollback()
+        undecided = dict(
+            self.db.execute(
+                "SELECT id,signature FROM insights WHERE cleanup IS NOT NULL"
+            ).fetchone()
+        )
+        other = dict(
+            self.db.execute(
+                "SELECT id,signature FROM insights WHERE cleanup IS NULL"
+            ).fetchone()
+        )
+        suggestion = {
+            "decision": "建议清理",
+            "reason": "重复",
+            "flags": [],
+            "confidence": 90,
+        }
+        self.act("annotate", **other, note={"review": suggestion})
+        self.act("cleanup_choice", **undecided, value="never")
+        status = review_queue.status(self.db)
+        self.assertEqual(
+            (status["libraryTotal"], status["pending"], status["recheckCount"]),
+            (2, 0, 1),
+        )
+
+        request = {"kind": "cleanup", "full": True, "scope": {"decision": "复核"}}
+        self.act("host_begin", **request)
+        task = host_tasks.public_task(self.db, self.path, "cleanup")
+        self.assertTrue(task["recheck"])
+        self.assertEqual(task["rows"], [undecided])
+        self.assertIn("结论为「复核」", task["prompt"])
+        with self.assertRaisesRegex(ValueError, "同类任务尚未结束"):
+            self.act("host_begin", kind="cleanup", full=True)
+
+        scope = {"kind": "cleanup", "ticket": task["ticket"]}
+        self.act("feedback", **scope, state="running", report="开始")
+        item = host_tasks.selected(self.db, self.path, task["ticket"])
+        self.assertEqual(item["id"], undecided["id"])
+        note = {"review": {**suggestion, "decision": "保留", "reason": "有排查价值"}}
+        with self.assertRaisesRegex(ValueError, "按顺序"):
+            self.act("annotate", **scope, **other, note=note)
+        self.act("annotate", **scope, **undecided, note=note)
+        self.act("feedback", **scope, state="done", report="完成")
+        self.assertEqual(review_queue.status(self.db)["recheckCount"], 0)
+        self.assertEqual(
+            self.db.execute("SELECT choice FROM cleanup_choices").fetchone()[0], "never"
+        )
+        self.assertEqual(
+            self.db.execute(
+                "SELECT json_extract(cleanup,'$.decision') FROM insights WHERE id=?",
+                (other["id"],),
+            ).fetchone()[0],
+            "建议清理",
+        )
+        with self.assertRaisesRegex(ValueError, "没有待复核"):
+            self.act("host_begin", **request)
+
     def test_independent_analysis_tickets(self):
         self.seed_review_queue()
         self.db.rollback()
@@ -472,7 +1418,7 @@ class ManagementTest(unittest.TestCase):
         jobs = {
             j["kind"]: j["done"] for j in host_tasks.jobs(self.db, self.path)["rows"]
         }
-        self.assertEqual(jobs, {"cleanup": 1, "knowledge": 2})
+        self.assertEqual(jobs, {"cleanup": 0, "knowledge": 2})
         self.act("feedback", state="done", report="完成", **scopes["knowledge"])
         with self.assertRaises(ValueError):
             self.act("feedback", state="done", report="完成", **scopes["cleanup"])
@@ -867,6 +1813,39 @@ class ManagementTest(unittest.TestCase):
         self.assertEqual(len(self.rows()), 1)
         self.assertEqual(maintenance.dashboard(self.db, self.path)["indexed"], 1)
 
+    def test_restore_personal_original(self):
+        file = self.act("personal_write", name="test.md", content="原件")
+        package = self.act("package", mode="migration")
+        snap = self.act("import_snapshot", name=Path(package["path"]).name)["snapshot"]
+        path = Path(self.db.execute("SELECT file FROM tasks").fetchone()[0])
+        path.rename(self.home / "held")
+        self.act("restore", name=snap, confirm="恢复")
+        self.assertEqual(
+            documents.original(self.db, self.home, file["id"]), "原件".encode()
+        )
+        self.act("sync")
+        self.assertEqual(viewer.query(self.db, "/personal", {}, "test")["total"], 1)
+
+    def test_encrypted_migration(self):
+        try:
+            import pyzipper
+        except ImportError:
+            self.skipTest("未安装 pyzipper")
+        password = "demo-local-test-zip"
+        package = self.act("package", mode="migration", password=password)
+        path = Path(package["path"])
+        with pyzipper.AESZipFile(path) as archive:
+            self.assertEqual(archive.namelist(), ["migration.zip"])
+            with self.assertRaises(RuntimeError):
+                archive.read("migration.zip")
+        before = manage.backups(self.home)
+        with self.assertRaises(ValueError):
+            self.act("import_snapshot", name=path.name, password=password + "!")
+        self.assertEqual(before, manage.backups(self.home))
+        self.assertIn(
+            "snapshot", self.act("import_snapshot", name=path.name, password=password)
+        )
+
     def test_migration_snapshot(self):
         path = self.codex()
         self.act("sync")
@@ -878,6 +1857,12 @@ class ManagementTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.act("package", mode="migration", redact=True)
         package = self.act("package", mode="migration")
+        snapshot = self.act("import_snapshot", name=Path(package["path"]).name)[
+            "snapshot"
+        ]
+        self.assertIn(snapshot, manage.backups(self.home))
+        with self.assertRaises(ValueError):
+            self.act("import_snapshot", name="../" + Path(package["path"]).name)
         with zipfile.ZipFile(package["path"]) as z:
             self.assertIsNone(z.testzip())
             self.assertIn(desk.DB, z.namelist())
@@ -917,6 +1902,94 @@ class ManagementTest(unittest.TestCase):
         self.act("sync")
         self.assertEqual(self.rows()[0]["title"], "new")
         self.assertEqual(len(manage.overview(self.db, self.path)["logs"]), 3)
+
+    def test_trash_only_transcript_delete(self):
+        folder = (
+            self.home
+            / "Library/Application Support/Kiro/User/globalStorage/kiro.kiroagent/demo"
+        )
+        folder.mkdir(parents=True)
+        file = folder / "one.chat"
+        file.write_text(json.dumps({"chat": [{"role": "human", "content": "hello"}]}))
+        item = next(sources.discover(self.home, [], "kiro"))
+        target = {
+            "id": item["id"],
+            "signature": json.dumps(
+                [sources.archive_version(item), item.get("updated")]
+            ),
+        }
+        with self.db:
+            self.db.execute(
+                "INSERT INTO tasks(id,file,signature) VALUES(?,?,?)",
+                (target["id"], str(file), target["signature"]),
+            )
+        self.assertTrue(self.act("preflight", rows=[target])["blocked"])
+        self.act("trash", rows=[target])
+        args = {"trash": True, "rows": [target]}
+        self.assertFalse(self.act("preflight", **args)["blocked"])
+        with self.assertRaises(ValueError):
+            self.act("delete", confirm="删除 2", **args)
+        with self.db:
+            self.db.execute(
+                "CREATE TRIGGER block BEFORE DELETE ON bin_tasks BEGIN SELECT RAISE(ABORT,'stop'); END"
+            )
+        self.assertTrue(self.act("delete", confirm="删除 1", **args)["failed"])
+        self.assertTrue(file.exists())
+        with self.db:
+            self.db.execute("DROP TRIGGER block")
+        self.assertFalse(self.act("delete", confirm="删除 1", **args)["failed"])
+        self.assertFalse(file.exists())
+        self.assertFalse(self.rows(True))
+
+    def test_trash_opencode_tree_preview(self):
+        with closing(sqlite3.connect(sources.OPEN)) as conn:
+            conn.executescript("""CREATE TABLE session(id PRIMARY KEY,directory,title,time_created,time_updated INTEGER,time_archived,parent_id);
+            CREATE TABLE message(id PRIMARY KEY,session_id REFERENCES session(id) ON DELETE CASCADE,data);
+            CREATE TABLE part(id,message_id REFERENCES message(id) ON DELETE CASCADE,session_id,time_created,data);
+            INSERT INTO session VALUES('a','demo','test',1700000000,1700000001,1700000002,NULL);
+            INSERT INTO session VALUES('b','demo','test',1700000000,1700000001,NULL,'a');
+            INSERT INTO session VALUES('c','demo','test',1700000000,1700000001,NULL,'b');
+            INSERT INTO message VALUES('main','a','{"role":"user"}');
+            INSERT INTO part VALUES('main','main','a',1700000000,'{"type":"text","text":"main"}');
+            INSERT INTO message VALUES('m','c','{"role":"user"}');
+            INSERT INTO part VALUES('p','m','c',1700000000,'{"type":"text","text":"find"}');""")
+            self.act("sync")
+            self.assertTrue(self.act("preflight", rows=self.rows())["blocked"])
+            self.act("trash", rows=self.rows())
+            args = {"rows": self.rows(True), "trash": True}
+            check = self.act("preflight", **args)
+            self.assertEqual(len(check["children"]["opencode:a"]), 2)
+            self.assertTrue(self.act("delete", **args, confirm="删除 1")["failed"])
+            with conn:
+                conn.execute("UPDATE session SET time_updated=123 WHERE id='c'")
+            self.assertTrue(
+                self.act(
+                    "delete", **args, confirm="删除 1", children=check["children"]
+                )["failed"]
+            )
+            self.assertEqual(
+                conn.execute("SELECT count(*) FROM session").fetchone()[0], 3
+            )
+            preview = mcp_tools.call(
+                "archive_delete",
+                {
+                    "rows": [{k: args["rows"][0][k] for k in ("id", "signature")}],
+                    "trash": True,
+                },
+            )
+            self.assertFalse(
+                mcp_tools.call(
+                    "archive_delete",
+                    {
+                        **preview["arguments"],
+                        "confirm": preview["confirm"],
+                        "token": preview["token"],
+                    },
+                )["failed"]
+            )
+            self.assertFalse(conn.execute("SELECT * FROM session").fetchall())
+            self.assertFalse(conn.execute("SELECT * FROM part").fetchall())
+            self.assertFalse(self.rows(True))
 
     def test_opencode(self):
         with closing(sqlite3.connect(sources.OPEN)) as conn:
@@ -1015,6 +2088,72 @@ class ManagementTest(unittest.TestCase):
             self.assertFalse(
                 self.act("delete", rows=self.rows(), confirm="删除 1")["failed"]
             )
+
+    def test_cursor_trash_shared_references(self):
+        workspaces = [
+            sources.CURSOR / f"workspaceStorage/{name}/state.vscdb"
+            for name in ("first", "second")
+        ]
+
+        def write_header(path, updated):
+            data = {
+                "allComposers": [
+                    {"composerId": "a", "lastUpdatedAt": updated, "isArchived": True},
+                    {"composerId": "ab", "lastUpdatedAt": 1, "isArchived": True},
+                ]
+            }
+            with closing(sqlite3.connect(path)) as conn:
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS ItemTable(key PRIMARY KEY,value)"
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO ItemTable VALUES('composer.composerData',?)",
+                    (json.dumps(data),),
+                )
+                conn.commit()
+
+        for ws in workspaces:
+            ws.parent.mkdir(parents=True)
+            write_header(ws, 1)
+        path = sources.CURSOR / "globalStorage/state.vscdb"
+        path.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("CREATE TABLE cursorDiskKV(key TEXT PRIMARY KEY,value)")
+            for key in ("a", "ab"):
+                conn.execute(
+                    "INSERT INTO cursorDiskKV VALUES(?,?)",
+                    (
+                        "composerData:" + key,
+                        json.dumps({"conversation": [{"bubbleId": "one"}]}),
+                    ),
+                )
+                conn.execute(
+                    "INSERT INTO cursorDiskKV VALUES(?,?)",
+                    (f"bubbleId:{key}:one", json.dumps({"type": 1, "text": "hello"})),
+                )
+            conn.commit()
+            self.act("sync")
+            rows = [row for row in self.rows() if row["id"] == "cursor:a"]
+            self.assertTrue(self.act("preflight", rows=rows)["blocked"])
+            self.act("trash", rows=rows)
+            args = {"rows": self.rows(True), "trash": True}
+            self.assertFalse(self.act("preflight", **args)["blocked"])
+            write_header(workspaces[0], 2)
+            self.assertTrue(self.act("delete", confirm="删除 1", **args)["failed"])
+            write_header(workspaces[0], 1)
+            self.assertFalse(self.act("delete", confirm="删除 1", **args)["failed"])
+            self.assertEqual(
+                conn.execute("SELECT key FROM cursorDiskKV ORDER BY key").fetchall(),
+                [("bubbleId:ab:one",), ("composerData:ab",)],
+            )
+        for ws in workspaces:
+            with closing(sqlite3.connect(ws)) as conn:
+                data = json.loads(
+                    conn.execute("SELECT value FROM ItemTable").fetchone()[0]
+                )
+                self.assertEqual(
+                    [x["composerId"] for x in data["allComposers"]], ["ab"]
+                )
 
     def test_open_library_directory(self):
         self.assertEqual(

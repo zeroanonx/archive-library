@@ -1,4 +1,5 @@
 "use client";
+import { ProjectSpace } from "./space";
 import { ProjectLabel } from "@/components/ui/project-label";
 import { useFilteredList } from "@/components/workspace/list-filters";
 import { TaskProgress } from "@/components/ui/task-progress";
@@ -38,14 +39,15 @@ export default function Projects() {
         输入后自动保存。中文名称可用于 AI
         检索。显示名称留空恢复原短名，两个字段均不改变来源路径。
       </p>
-      <section className="hub-card">
+      <details className="hub-card">
+        <summary>AI 建议项目名称与跨来源关联</summary>
         <HostTask kind="projects" />
         <HostTask kind="links" />
-      </section>
+      </details>
       {list.controls}
       {query.error && <p role="alert">{query.error.message}</p>}
       {!items?.length && (
-        <p>
+        <p className="hub-empty">
           {query.isPending ? (
             <TaskProgress label="正在读取项目" />
           ) : (
@@ -58,16 +60,17 @@ export default function Projects() {
           <div key={path}>
             <div className="grid gap-3 items-center sm:grid-cols-2 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
               <div className="min-w-0 sm:col-span-2 xl:col-span-1">
-                <div className="flex items-center gap-2 font-semibold">
+                <div className="flex items-center gap-3 text-sm font-semibold">
                   <ProjectLabel path={path} library={query.data} />
-                  <span className="shrink-0 rounded-md bg-soft px-2 py-1 text-xs font-normal tabular-nums text-muted">
+                  <span className="ml-auto shrink-0 rounded-md bg-soft px-2 py-1 text-xs font-normal tabular-nums text-muted">
                     {n} 条
                   </span>
                 </div>
-                <p className="text-xs text-muted">{path || "无路径"}</p>
+                <p className="mt-1 text-xs text-muted">{path || "无路径"}</p>
               </div>
               {path && <ProjectNames path={path} library={query.data} />}
             </div>
+            {path && <ProjectSpace path={path} total={n} />}
           </div>
         ))}
       </div>
@@ -146,7 +149,7 @@ function ProjectNames({ path, library }: { path: string; library?: Library }) {
           <label key={field} className="grid min-w-0 gap-1 text-xs text-muted">
             {label}
             <input
-              className="field w-full text-ink"
+              className="field w-full text-ink bg-soft border-transparent hover:border-line focus:bg-surface"
               aria-label={label + " " + path}
               name={field}
               maxLength={60}

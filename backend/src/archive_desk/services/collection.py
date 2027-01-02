@@ -9,7 +9,14 @@ from pathlib import Path
 from urllib.parse import quote
 
 from archive_desk.integrations import sources
-from archive_desk.services import catalog, insights, pictures, project_names, scan_cache
+from archive_desk.services import (
+    catalog,
+    insights,
+    pictures,
+    project_names,
+    reading,
+    scan_cache,
+)
 
 
 def labels(db):
@@ -73,6 +80,18 @@ def review(db, rows, params):
     total = 0 if short else len(rows)
     result = []
     signals = {}
+    decisions = reading.decisions(db)
+    checks = (
+        dict(
+            db.execute(
+                "SELECT id,stamp FROM cleanup_checks JOIN tasks USING(id,signature)"
+            )
+        )
+        if catalog.exists(db, "cleanup_checks")
+        else {}
+    )
+    versions = dict(db.execute("SELECT id,signature FROM tasks"))
+    reserved = set()
     reviews = {}
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='insights'").fetchone():
         for uid, cleanup in db.execute(
@@ -82,8 +101,32 @@ def review(db, rows, params):
             review = json.loads(cleanup) if cleanup else None
             if review:
                 reviews[uid] = review
-                if review["decision"] != "保留":
+                stamp = reading.key(cleanup)
+                if params.get("compact"):
+                    review["stamp"] = stamp
+                if review.get("duplicateOf"):
+                    if versions.get(review["duplicateOf"]) != review.get(
+                        "duplicateSignature"
+                    ):
+                        checks[uid] = stamp
+                    else:
+                        reserved.add(review["duplicateOf"])
+                if checks.get(uid) == stamp:
+                    review["originalDecision"] = review["decision"]
+                    review["decision"] = "复核"
+                    review["reason"] = (
+                        "原方案或关联依据已变化，请人工核对。" + review["reason"]
+                    )
+                    signals[uid] = ["依据变化"]
+                elif review.get("paragraphs"):
+                    review["plan"] = stamp
+                    if uid not in decisions:
+                        signals[uid] = review["flags"] or ["段落清理"]
+                elif review["decision"] != "保留":
                     signals[uid] = review["flags"] or [review["decision"]]
+    for uid in reserved:
+        if signals.get(uid):
+            signals[uid] = []
     if smart and not params.get("compact") and not signals and rows:
         raise ValueError("请先更新摘要索引")
     choices = {}
@@ -98,6 +141,7 @@ def review(db, rows, params):
                 **r,
                 "title": insights.redact(r["title"] or ""),
                 "choice": choices.get(r["id"]),
+                "decision": decisions.get(r["id"]),
                 "flags": reviews.get(r["id"], {}).get("flags", []),
                 "review": reviews.get(r["id"]),
             }
@@ -110,17 +154,20 @@ def review(db, rows, params):
             r
             for r in rows
             if r["id"] not in choices
+            and r["id"] not in decisions
             and signals.get(r["id"])
             and not (r["starred"] or r["pinned"] or r["alias"])
         ]
         total = len(rows)
+        protected = {
+            r[0]
+            for r in db.execute(
+                "SELECT DISTINCT id FROM entries WHERE role NOT IN ('user','assistant')"
+            )
+        }
+        rows = [r for r in rows if r["id"] not in protected]
+        total = len(rows)
         if params.get("compact"):
-            protected = {
-                r[0]
-                for r in db.execute(
-                    "SELECT DISTINCT id FROM entries WHERE role NOT IN ('user','assistant')"
-                )
-            }
             items = [
                 {
                     **r,
@@ -129,7 +176,6 @@ def review(db, rows, params):
                     "review": reviews.get(r["id"]),
                 }
                 for r in rows
-                if r["id"] not in protected
             ]
             return {"total": len(items), "rows": items}
     for item in rows if short else rows[skip : skip + limit]:

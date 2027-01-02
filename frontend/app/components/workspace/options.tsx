@@ -2,7 +2,7 @@
 import { ProjectLabel } from "@/components/ui/project-label";
 import type { Library } from "@/type";
 import { useState } from "react";
-import { Popover } from "radix-ui";
+import { Popover, Select } from "radix-ui";
 import { Check, ChevronDown } from "lucide-react";
 
 /** @function 选择筛选值。单选后关闭，多选保留弹层供连续选择
@@ -126,5 +126,54 @@ export function Options(props: {
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
+  );
+}
+
+/** @function 固定范围单选保留表单必填校验，显示名称与提交值分别传入
+ * @param props 字段名称、可选项、当前值及变更回调
+ * @return 支持方向键及键入定位的单选菜单
+ */
+export function SingleChoice(props: {
+  title: string;
+  value: string;
+  options: { value: string; label: string }[];
+  disabled?: boolean;
+  required?: boolean;
+  change: (value: string) => void;
+}) {
+  return (
+    <Select.Root
+      value={props.value}
+      onValueChange={props.change}
+      disabled={props.disabled}
+      required={props.required}
+    >
+      <Select.Trigger
+        className="filter-select single-choice"
+        aria-label={props.title}
+      >
+        <Select.Value placeholder={props.title} />
+        <ChevronDown size={14} className="ml-auto text-muted" />
+      </Select.Trigger>
+      <Select.Portal>
+        <Select.Content
+          position="popper"
+          sideOffset={5}
+          collisionPadding={12}
+          className="filter-options choice-options"
+        >
+          <Select.Viewport>
+            {props.options.map(({ value, label }) => (
+              <Select.Item key={value} value={value} className="choice-item">
+                <Select.ItemText>{label}</Select.ItemText>
+                <Select.ItemIndicator>
+                  <Check size={15} />
+                </Select.ItemIndicator>
+              </Select.Item>
+            ))}
+          </Select.Viewport>
+        </Select.Content>
+      </Select.Portal>
+    </Select.Root>
   );
 }

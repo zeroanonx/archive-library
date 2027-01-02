@@ -39,6 +39,7 @@ export async function read<T extends keyof Responses>(
   );
   if (response.status === 403)
     throw Error("凭证已失效，请从启动终端重新打开临时链接。");
+  if (response.status === 409) throw Error(await response.text());
   if (!response.ok) throw Error("索引暂时不可用，请检查数据库后刷新。");
   return response.json();
 }
@@ -49,16 +50,23 @@ export async function read<T extends keyof Responses>(
  * @return 操作结果及逐条失败原因，权限和连接异常交给管理窗口
  */
 export async function manage(operation: Operation): Promise<Outcome> {
-  const response = await fetch("/manage", {
-    method: "POST",
-    headers: {
-      Authorization: authorization(),
-      "Content-Type": "application/json",
-    },
-    // 输入框失焦后可能立即跳转工作区，允许名称保存请求在离页后完成。
-    keepalive: operation.action === "project-name",
-    body: JSON.stringify(operation),
-  });
+  const response = await fetch(
+    ["import_document", "stage_document", "personal_write"].includes(
+      operation.action
+    )
+      ? "/import-document"
+      : "/manage",
+    {
+      method: "POST",
+      headers: {
+        Authorization: authorization(),
+        "Content-Type": "application/json",
+      },
+      // 输入框失焦后可能立即跳转工作区，允许名称保存请求在离页后完成。
+      keepalive: operation.action === "project-name",
+      body: JSON.stringify(operation),
+    }
+  );
   if (response.status === 403) throw Error("凭证失效，请重新打开归档后台");
   if (!response.headers.get("Content-Type")?.includes("application/json"))
     throw Error("服务不可用，请刷新检查操作结果");
@@ -69,7 +77,7 @@ export async function manage(operation: Operation): Promise<Outcome> {
 
 /**
  * @api 通过当前标签页凭证下载索引内容，失败由导出按钮展示
- * @param format 单条 md、pdf、json 或全库 zip
+ * @param format 单条 md、pdf、json、上传原件 original 或全库 zip
  * @param images 有可读原图时打包 ZIP，文件后缀跟随实际响应
  * @param row 全库下载时省略
  * @param redact 脱敏下载时强制排除图片原件
@@ -77,7 +85,7 @@ export async function manage(operation: Operation): Promise<Outcome> {
 export async function download(
   format: string,
   images: boolean,
-  row?: Session,
+  row?: Pick<Session, "id" | "title" | "alias">,
   redact = false
 ) {
   const params = new URLSearchParams({ format, images: images ? "1" : "0" });
@@ -96,17 +104,44 @@ export async function download(
   const url = URL.createObjectURL(await response.blob());
   a.href = url;
   a.download =
-    (row && !redact
-      ? (row.alias || sessionTitle(row.title))
-          .replace(/[^\p{L}\p{N}._-]+/gu, "_")
-          .slice(0, 48)
-      : "ArchiveDesk") +
-    "." +
-    (response.headers.get("Content-Type")?.startsWith("application/zip")
-      ? "zip"
-      : format);
+    format === "original" && row?.title
+      ? row.title
+      : (row && !redact
+          ? (row.alias || sessionTitle(row.title))
+              .replace(/[^\p{L}\p{N}._-]+/gu, "_")
+              .slice(0, 48)
+          : "ArchiveDesk") +
+        "." +
+        (response.headers.get("Content-Type")?.startsWith("application/zip")
+          ? "zip"
+          : format);
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+/** @api 从已鉴权的原件导出接口按需读取文件，不使用外部预览服务
+ * @param id 当前在库资料的完整 ID
+ * @param signal 关闭预览时取消请求
+ * @return 已校验的原始字节与文件名，失败由弹窗提示
+ */
+export async function readOriginal(id: string, signal: AbortSignal) {
+  const response = await fetch(
+    "/export?" + new URLSearchParams({ format: "original", id }),
+    { signal, headers: { Authorization: authorization() } }
+  );
+  if (!response.ok)
+    throw Error(
+      response.status === 409
+        ? await response.text()
+        : "无法读取原件，请刷新重试"
+    );
+  const filename = response.headers
+    .get("Content-Disposition")
+    ?.split("UTF-8''")[1];
+  return {
+    name: filename ? decodeURIComponent(filename) : "原件",
+    blob: await response.blob(),
+  };
 }
 
 /** @api 仅请求归档中的本机图片，资源不可用时由预览组件呈现失败状态

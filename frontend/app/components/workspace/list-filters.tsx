@@ -32,6 +32,7 @@ export function useFilteredList<T>(
     onFilter?: () => void;
   }
 ) {
+  const [expanded, setExpanded] = useState(false);
   const [q, setQ] = useState("");
   const [filters, setFilters] = useState<Record<string, string[]>>(
     config.initial || {}
@@ -85,6 +86,17 @@ export function useFilteredList<T>(
           onChange={(e) => update(e.target.value, filters)}
         />
       </label>
+      {fields.length > 0 && (
+        <button
+          type="button"
+          className="act filter-toggle sm:hidden"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? "收起" : "筛选"}
+          {Object.values(filters).some((v) => v.length) && <span> · 已选</span>}
+        </button>
+      )}
       {fields.map(([title, get]) => (
         <Options
           key={title}

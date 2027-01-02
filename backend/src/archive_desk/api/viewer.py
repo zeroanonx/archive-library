@@ -6,17 +6,20 @@ import sqlite3
 import webbrowser
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from archive_desk.integrations import sources
 from archive_desk.paths import WEB, WORKSPACE_ROUTES
 from archive_desk.services import (
+    ai_queue,
     collection,
+    documents,
     host_tasks,
     maintenance,
     manage,
     pictures,
     review_queue,
+    uploads,
 )
 from archive_desk.services.library import query
 
@@ -29,7 +32,7 @@ class Handler(BaseHTTPRequestHandler):
         # Search terms and session IDs must stay out of access logs.
         pass
 
-    def send(self, status, body=b"", mime="text/plain"):
+    def send(self, status, body=b"", mime="text/plain", *, filename=None):
         nonce = secrets.token_urlsafe(16)
         if mime == "text/html":
             # Allow only bootstrap scripts emitted by the local Next build.
@@ -42,6 +45,11 @@ class Handler(BaseHTTPRequestHandler):
                     "Set-Cookie",
                     f"archiveDeskAppearance={pref['mode']}-{pref['accent']}; Path=/; Max-Age=31536000; SameSite=Strict",
                 )
+        if filename:
+            self.send_header(
+                "Content-Disposition",
+                "attachment; filename*=UTF-8''" + quote(filename, safe=""),
+            )
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -61,7 +69,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         host = f"127.0.0.1:{self.server.server_port}"
         if (
-            self.path != "/manage"
+            self.path not in ("/manage", "/import-document")
             or self.headers.get("Host") != host
             or self.headers.get("Origin") != "http://" + host
             or self.headers.get("Authorization") != "Bearer " + self.server.token
@@ -71,9 +79,21 @@ class Handler(BaseHTTPRequestHandler):
         try:
             size = int(self.headers.get("Content-Length", "0"))
             # Bound the payload by bytes, without truncating a confirmed selection to 500 IDs.
-            if not 0 < size <= 4 * 1024 * 1024:
+            limit = (
+                2 * documents.MAX_BYTES
+                if self.path == "/import-document"
+                else 4 * 1024 * 1024
+            )
+            if not 0 < size <= limit:
                 return self.send(400)
             payload = json.loads(self.rfile.read(size))
+            if (
+                not isinstance(payload, dict)
+                or self.path == "/import-document"
+                and payload.get("action")
+                not in ("stage_document", "import_document", "personal_write")
+            ):
+                return self.send(400)
 
             def progress(done, total):
                 self.server.progress = {
@@ -82,7 +102,16 @@ class Handler(BaseHTTPRequestHandler):
                     "request": payload.get("request", ""),
                 }
 
-            result = manage.execute(self.server.database, payload, progress)
+            if payload.get("action") == "import_document":
+                payload["action"] = "stage_document"
+            if payload.get("action") in ("claim_tasks", "queue_prompt"):
+                with closing(sources.readonly(self.server.database)) as db:
+                    db.row_factory = sqlite3.Row
+                    result = self.server.queue.start(db, payload)
+            else:
+                result = manage.execute(self.server.database, payload, progress)
+                if payload.get("action") == "cancel_tasks":
+                    self.server.queue.stop(result["taskIds"])
             if result.get("updated") and hasattr(self.server, "restart"):
                 try:
                     self.server.restart()
@@ -144,6 +173,26 @@ class Handler(BaseHTTPRequestHandler):
             }
             with closing(sources.readonly(server.database)) as db:
                 db.row_factory = sqlite3.Row
+                if url.path == "/uploads":
+                    return self.send(
+                        200,
+                        json.dumps(
+                            uploads.listing(server.database.parent, params),
+                            ensure_ascii=False,
+                        ).encode(),
+                        "application/json",
+                    )
+                if url.path == "/messages":
+                    # 同一读取快照内合并正文及已确认的阅读版，避免并行同步错配段落。
+                    db.execute("BEGIN")
+                if url.path in ("/ai-queue", "/ai-count"):
+                    return self.send(
+                        200,
+                        json.dumps(
+                            server.queue.listing(db, summary=url.path == "/ai-count")
+                        ).encode(),
+                        "application/json",
+                    )
                 if url.path == "/jobs":
                     return self.send(
                         200,
@@ -159,6 +208,7 @@ class Handler(BaseHTTPRequestHandler):
                         "application/json",
                     )
                 if url.path == "/review-status":
+                    db.execute("BEGIN")
                     return self.send(
                         200,
                         json.dumps(
@@ -184,7 +234,21 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 if url.path == "/export":
                     try:
-                        data, mime = collection.export(db, params)
+                        if (
+                            params.get("format") == "original"
+                            and params.get("redact") != "1"
+                        ):
+                            data = documents.original(
+                                db, server.database.parent, params["id"]
+                            )
+                            name = db.execute(
+                                "SELECT title FROM tasks WHERE id=?", (params["id"],)
+                            ).fetchone()[0]
+                            return self.send(
+                                200, data, "application/octet-stream", filename=name
+                            )
+                        else:
+                            data, mime = collection.export(db, params)
                     except ValueError as exc:
                         return self.send(409, str(exc).encode(), "text/plain")
                     return self.send(200, data, mime)
@@ -213,6 +277,10 @@ class Handler(BaseHTTPRequestHandler):
             )
         except KeyError:
             self.send(404)
+        except ValueError as exc:
+            if url.path == "/explore" and params.get("semantic") == "1":
+                return self.send(409, str(exc).encode(), "text/plain")
+            self.send(503)
         except sources.ERRORS:
             self.send(503)
 
@@ -227,6 +295,7 @@ def create_server(path, name):
     server.daemon_threads = False
     server.token = secrets.token_urlsafe(32)
     server.database = path
+    server.queue = ai_queue.Queue(path)
     server.library = name
     return server
 

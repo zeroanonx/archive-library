@@ -61,11 +61,11 @@ export default function Organize() {
       </p>
       {error && <p role="alert">{error.message}</p>}
       {isLoading && <TaskProgress label="正在汇总索引" />}
-      {!rows.length && !isLoading && <p>没有匹配项</p>}
-      <div className="grid gap-x-6 sm:grid-cols-2">
+      {!rows.length && !isLoading && <p className="hub-empty">没有匹配项</p>}
+      <div className="grid gap-x-6 sm:grid-cols-2 tabular-nums">
         {rows.map(([v, n]) => (
           <a
-            className="flex gap-3 items-center py-3 border-b border-line hover:text-accent"
+            className="flex gap-3 items-center px-2 py-3 border-b border-line hover:bg-soft focus-visible:bg-soft hover:text-accent"
             key={v}
             href={
               "/workspace/explore?" +
@@ -85,7 +85,7 @@ export default function Organize() {
                 v
               )}
             </span>
-            <span className="text-muted tabular-nums">{n} 条</span>
+            <span className="hub-pill shrink-0">{n} 条</span>
           </a>
         ))}
       </div>

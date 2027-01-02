@@ -3,7 +3,8 @@
 import json
 import re
 from collections import Counter
-from datetime import datetime
+from contextlib import nullcontext
+from datetime import date, datetime
 
 from archive_desk.services import project_names
 
@@ -51,6 +52,7 @@ def schema(db):
         "CREATE TABLE IF NOT EXISTS search_fields(id TEXT,signature TEXT,field TEXT,value TEXT,line INTEGER)",
         "CREATE INDEX IF NOT EXISTS by_session ON search_fields(id,signature)",
         "CREATE INDEX IF NOT EXISTS by_field ON search_fields(field,value)",
+        "CREATE TABLE IF NOT EXISTS card_history(key TEXT,revision INTEGER,data TEXT,PRIMARY KEY(key,revision))",
         "CREATE TABLE IF NOT EXISTS cards(key TEXT PRIMARY KEY, revision INTEGER, data TEXT)",
         "CREATE TABLE IF NOT EXISTS taxonomy(id TEXT PRIMARY KEY, category TEXT,tags TEXT)",
         """CREATE TRIGGER IF NOT EXISTS remove_fields AFTER DELETE ON insights BEGIN
@@ -154,7 +156,81 @@ def timeline(db, card):
     return rows
 
 
-def save(db, args):
+def expired(card):
+    return bool(
+        card.get("validUntil")
+        and card["validUntil"] < datetime.now().astimezone().date().isoformat()
+    )
+
+
+def current(db, card):
+    """不覆盖手工状态，但过期或过版的知识不能参与当前规则匹配。"""
+    return (
+        card["status"] == "当前有效"
+        and not expired(card)
+        and not any(r["stale"] for r in timeline(db, card))
+    )
+
+
+def merge(db, args):
+    """语义判断由宿主完成。合并前同时校验所有版本，保留被替代条目及来源。"""
+    refs = args["members"]
+    if (
+        not isinstance(refs, list)
+        or len(refs) < 2
+        or len({r["key"] for r in refs}) != len(refs)
+    ):
+        raise ValueError("请选择至少两个不同的条目")
+    with db:
+        items = []
+        for ref in refs:
+            row = db.execute(
+                "SELECT data FROM cards WHERE key=? AND revision=?",
+                (ref["key"], ref["revision"]),
+            ).fetchone()
+            if not row:
+                raise ValueError("条目版本已变化，请重新核对")
+            item = json.loads(row[0])
+            if item["status"] in ("已被替代", "已停用", "已废弃") or any(
+                r["stale"] for r in timeline(db, item)
+            ):
+                raise ValueError("条目已停用或证据有变化，请先核实")
+            items.append(item)
+        target = items[0]
+        if len({i["kind"] for i in items}) != 1 or target["kind"] in (
+            "逻辑项目",
+            "图片文字",
+            "分类",
+            "标签",
+        ):
+            raise ValueError("请核对知识类型，专用关联记录不能合并")
+        if (
+            target["kind"] == "长期记忆"
+            and len({(tuple(sorted(i["paths"])), i.get("validUntil")) for i in items})
+            > 1
+        ):
+            raise ValueError("记忆范围或有效期不同，不能直接合并")
+        target.update(title=args["title"], body=args["body"], status="待验证")
+        for field in ("ids", "aliases", "paths", "evidence", "links"):
+            values = []
+            for item in items:
+                for v in item.get(field, []):
+                    if v not in values and not (
+                        field == "links" and v["key"] == target["key"]
+                    ):
+                        values.append(v)
+            target[field] = values
+        result = save(db, {"card": target}, batch=True)
+        for old in items[1:]:
+            old["status"] = "已被替代"
+            old.setdefault("links", []).append(
+                {"key": target["key"], "relation": "已合并至"}
+            )
+            save(db, {"card": old}, batch=True)
+    return {**result, "message": "已合并为待验证条目，原记录及历史保留"}
+
+
+def save(db, args, *, batch=False):
     import uuid
 
     item = args["card"]
@@ -163,6 +239,16 @@ def save(db, args):
     ):
         raise ValueError("请检查知识条目格式")
     key = item.get("key") or uuid.uuid4().hex
+    if (
+        not item.get("key")
+        and item["kind"] == "消息收藏"
+        and item.get("evidence")
+        and any(
+            c.get("evidence") == item["evidence"] and c["status"] != "已停用"
+            for c in cards(db, item["kind"])
+        )
+    ):
+        return {"message": "这条消息已在知识专题中收藏"}
     old = db.execute("SELECT revision,data FROM cards WHERE key=?", (key,)).fetchone()
     revision = old[0] if old else 0
     if bool(old) != bool(item.get("key")) or item.get("revision", 0) != revision:
@@ -183,7 +269,12 @@ def save(db, args):
             isinstance(v, str) and v.strip() for v in item[field]
         ):
             raise ValueError("请检查关联范围")
+    # 已消失的历史来源允许原样保留以便停用，不允许添加不存在的引用。
+    previous_card = json.loads(old[1]) if old else {}
+    retiring = item["status"] in ("已停用", "已废弃", "已被替代")
     for uid in item["ids"]:
+        if retiring and uid in previous_card.get("ids", []):
+            continue
         if not db.execute("SELECT 1 FROM tasks WHERE id=?", (uid,)).fetchone():
             raise ValueError("关联会话已变化")
     if item["kind"] == "逻辑项目" and (
@@ -191,6 +282,7 @@ def save(db, args):
         or any(
             not db.execute("SELECT 1 FROM tasks WHERE project=?", (path,)).fetchone()
             for path in item["paths"]
+            if not (retiring and path in previous_card.get("paths", []))
         )
     ):
         raise ValueError("请从项目目录选择有效路径")
@@ -200,6 +292,23 @@ def save(db, args):
         k: item[k]
         for k in ("kind", "title", "body", "status", "paths", "ids", "aliases")
     }
+    valid_until = item.get("validUntil", previous_card.get("validUntil"))
+    if valid_until:
+        card["validUntil"] = date.fromisoformat(valid_until).isoformat()
+    links = item.get("links", previous_card.get("links", []))
+    if not isinstance(links, list) or any(
+        not isinstance(link, dict)
+        or set(link) != {"key", "relation"}
+        or not isinstance(link["relation"], str)
+        or not link["relation"].strip()
+        or link["key"] == key
+        or not isinstance(link["key"], str)
+        or not db.execute("SELECT 1 FROM cards WHERE key=?", (link["key"],)).fetchone()
+        for link in links
+    ):
+        raise ValueError("请检查关联条目及其关系")
+    if links:
+        card["links"] = links
     refs = item.get("evidence", [])
     if not isinstance(refs, list) or any(
         not isinstance(ref, dict)
@@ -214,7 +323,7 @@ def save(db, args):
     if refs:
         card["evidence"] = refs
         # 允许在保留历史证据的情况下停用旧记忆，但不接受新的失效引用。
-        previous = json.loads(old[1]).get("evidence", []) if old else []
+        previous = previous_card.get("evidence", [])
         if any(
             r["stale"]
             for r in timeline(db, {"evidence": [v for v in refs if v not in previous]})
@@ -227,7 +336,11 @@ def save(db, args):
     )
     for field in ("aliases", "paths", "ids"):
         card[field] = list(dict.fromkeys(card[field]))
-    with db:
+    with nullcontext() if batch else db:
+        if old:
+            db.execute(
+                "INSERT INTO card_history VALUES(?,?,?)", (key, revision, old[1])
+            )
         db.execute(
             "REPLACE INTO cards VALUES(?,?,?)",
             (key, revision + 1, json.dumps(card, ensure_ascii=False)),
@@ -314,7 +427,7 @@ def facets(db):
 def aliases(db, kind, value):
     values = {value}
     for card in cards(db, kind):
-        if card["status"] == "当前有效" and value in (card["title"], *card["aliases"]):
+        if current(db, card) and value in (card["title"], *card["aliases"]):
             values.update([card["title"], *card["aliases"]])
     return values
 
@@ -326,7 +439,7 @@ def project_scope(db, project):
         return {project}
     paths = set()
     for card in cards(db, "逻辑项目"):
-        if card["status"] == "当前有效" and project_names.normalize(project) in map(
+        if current(db, card) and project_names.normalize(project) in map(
             project_names.normalize, [card["title"], *card["aliases"]]
         ):
             paths.update(card["paths"])

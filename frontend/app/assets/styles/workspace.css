@@ -4,7 +4,7 @@
   grid-template-columns: 232px minmax(0, 1fr);
 }
 .hub-rail {
-  @apply flex min-h-0 flex-col border-r border-line bg-soft;
+  @apply flex min-h-0 flex-col border-r border-line bg-[light-dark(#f7f8fa,#17191d)];
 }
 .hub-brand {
   @apply flex items-center justify-between px-5 py-5;
@@ -28,13 +28,13 @@
   @apply text-muted;
 }
 .hub-rail a[aria-current] {
-  @apply bg-surface text-accent font-semibold shadow-sm;
+  @apply bg-wash text-accent font-semibold;
 }
 .hub-rail a[aria-current] svg {
   color: inherit;
 }
 .hub-label {
-  @apply mb-1 mt-5 px-3 text-xs text-muted;
+  @apply mb-1 mt-5 px-3 text-xs text-muted font-medium tracking-wide;
 }
 .hub-back,
 .hub-star {
@@ -44,18 +44,15 @@
   @apply mt-5;
 }
 .hub-content {
-  @apply min-w-0 overflow-y-auto px-5 lg:px-10 py-6;
+  @apply min-w-0 overflow-y-auto px-5 lg:px-8 py-5 scroll-pt-24;
 }
 .hub-content > div {
-  @apply mx-auto max-w-[960px] space-y-5 max-md:space-y-3 pb-16;
+  @apply mx-auto max-w-[1080px] space-y-4 max-md:space-y-3 pb-16;
   /* 本机服务禁止内联样式，工作区入场沿用全局动画和减弱动态效果设置。 */
   animation: appear 0.2s ease-out;
 }
 .hub-heading {
-  @apply flex flex-wrap items-baseline gap-x-5 gap-y-1 border-b border-line pb-4;
-}
-.hub-metrics {
-  @apply text-xs text-muted tabular-nums md:ml-auto max-md:w-full;
+  @apply bg-surface flex items-center justify-between gap-2 border-b border-line pb-3;
 }
 .hub-manager .manager-body {
   @apply p-0;
@@ -64,7 +61,7 @@
   @apply border-t border-line pt-5;
 }
 .hub-content h1 {
-  @apply text-[24px] tracking-tight font-semibold;
+  @apply text-[22px] max-sm:text-lg tracking-tight font-semibold;
 }
 .hub-content h2 {
   @apply text-base font-semibold;
@@ -75,23 +72,23 @@
 .hub-content [role="alert"] {
   @apply text-critical;
 }
-.hub-kicker {
-  @apply w-full text-xs text-muted flex items-center gap-3;
-}
 .hub-card {
-  @apply p-4 rounded-xl border border-line space-y-3 min-w-0 wrap-anywhere;
+  @apply p-4 rounded-xl border border-line min-w-0 wrap-anywhere;
+}
+.hub-card:not(.grid) {
+  @apply space-y-3;
 }
 details.hub-card:not([open]) {
-  @apply border-0 bg-soft py-3;
+  @apply bg-soft/50 py-3 hover:bg-wash;
 }
 details.hub-card:not([open]) > summary {
   @apply mb-0 hover:text-accent;
 }
 .hub-card summary {
-  @apply text-sm font-medium;
+  @apply text-[13px] font-medium;
 }
 .hub-row {
-  @apply flex flex-wrap items-center gap-2;
+  @apply flex flex-wrap items-center gap-(--control-gap) min-w-0;
 }
 .hub-list {
   @apply divide-y divide-line;
@@ -103,13 +100,13 @@ details.hub-card:not([open]) > summary {
   @apply inline-flex gap-1 flex-wrap rounded-xl p-1 bg-soft;
 }
 .hub-tabs button {
-  @apply px-3 min-h-(--control-height) whitespace-nowrap rounded-lg text-muted;
+  @apply px-3 min-h-[calc(var(--control-height)-8px)] whitespace-nowrap rounded-md text-muted;
 }
-.hub-tabs [data-active] {
+.hub-tabs :is([data-active], [aria-pressed="true"]) {
   @apply text-ink bg-surface shadow-sm font-medium;
 }
 .hub-pill {
-  @apply inline-flex rounded-md px-2 py-1 text-xs bg-wash text-accent;
+  @apply inline-flex items-center max-w-full rounded-md px-2 py-1 text-xs bg-soft text-muted;
 }
 .hub-switch {
   @apply flex items-center w-9 h-5 p-0.5 rounded-full bg-neutral-400 data-checked:bg-accent;
@@ -142,12 +139,13 @@ details.hub-card:not([open]) > summary {
     @apply col-span-2 mt-3;
   }
   .hub-content {
-    @apply p-4;
+    @apply px-4 py-3;
   }
 }
 
+a.hub-pill,
 button.hub-pill {
-  @apply hover:ring-1 hover:ring-accent focus-visible:ring-1 focus-visible:ring-accent;
+  @apply bg-wash text-accent hover:ring-1 hover:ring-accent/50 focus-visible:ring-1 focus-visible:ring-accent;
 }
 button.hub-pill[aria-pressed="true"] {
   @apply bg-accent text-on-accent;
@@ -172,13 +170,13 @@ button.hub-pill[aria-pressed="true"] {
 }
 
 .list-filters {
-  @apply flex flex-wrap items-center gap-2 min-w-0;
+  @apply flex flex-wrap items-center gap-(--control-gap) min-w-0;
 }
 .list-filters > .filter-select {
-  @apply flex-1 basis-36;
+  @apply flex-1 basis-32;
 }
 .list-search {
-  @apply flex min-w-0 flex-[2_1_14rem] h-(--control-height) gap-2 px-3 items-center text-muted rounded-lg border border-line focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20;
+  @apply flex min-w-0 flex-[2_1_14rem] h-(--control-height) gap-(--control-gap) px-3 items-center text-muted rounded-(--control-radius) bg-surface border border-line hover:border-muted focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20;
 }
 .list-search input {
   @apply min-w-0 flex-1 text-[13px] max-md:text-base text-ink outline-none bg-transparent;
@@ -200,4 +198,225 @@ button.hub-pill[aria-pressed="true"] {
 }
 .tool-nav a {
   @apply text-xs text-muted hover:text-accent hover:underline;
+}
+
+/* 一级折叠面板统一指示展开方向，内部的原文与证据仍用紧凑排版。 */
+details.hub-card > summary {
+  @apply flex items-center gap-3 list-none font-medium rounded-sm;
+}
+details.hub-card > summary::-webkit-details-marker {
+  display: none;
+}
+details.hub-card > summary::before {
+  content: "";
+  @apply size-2 shrink-0 border-r-[1.5px] border-b-[1.5px] border-muted -rotate-45 transition-[rotate];
+}
+details.hub-card[open] > summary::before {
+  @apply rotate-45;
+}
+details.hub-card[open] > summary {
+  @apply border-b border-line pb-3 font-semibold;
+}
+.hub-content .underline {
+  @apply decoration-current/35 underline-offset-4 hover:decoration-current;
+}
+.hub-action {
+  @apply inline-flex items-center gap-1 min-h-8 max-md:min-h-10 rounded-md px-2 text-xs font-medium text-muted hover:bg-soft hover:text-accent;
+}
+.source-link {
+  @apply text-accent bg-wash hover:bg-accent hover:text-on-accent;
+}
+.entry-meta {
+  @apply flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0 text-xs text-muted tabular-nums;
+}
+.entry-meta > span:first-child {
+  @apply pr-3 border-r border-line;
+}
+.knowledge-entry .entry-meta {
+  @apply mr-auto max-sm:w-full;
+}
+.hub-list > .review-entry {
+  @apply flex items-start gap-3 py-4 max-sm:gap-2;
+}
+.review-entry > .tick {
+  @apply mt-1;
+}
+.review-entry h2 {
+  @apply text-[15px] leading-6;
+}
+.review-entry .source-link {
+  @apply ml-auto;
+}
+.review-entry:has(.tick[aria-checked="true"]) {
+  @apply bg-wash/50 rounded-lg ring-4 ring-wash/50;
+}
+.hub-tabs button:hover {
+  @apply text-ink;
+}
+
+/* 按内容区可用宽度排版，侧栏和窄窗口都不会挤占项目名。 */
+.distribution {
+  container-type: inline-size;
+}
+.distribution-grid {
+  @apply grid gap-5 tabular-nums;
+}
+.distribution-grid h3 {
+  @apply text-xs font-semibold text-muted mb-2;
+}
+.distribution-grid dl > div {
+  @apply relative flex gap-2 items-center justify-between min-h-10;
+}
+.distribution-grid dt {
+  @apply min-w-0 flex items-center gap-2;
+}
+.distribution-grid dd {
+  @apply shrink-0 whitespace-nowrap font-semibold;
+}
+.distribution-grid .client-icon {
+  @apply size-5 rounded-md p-0.5;
+}
+.distribution-grid dd svg {
+  @apply absolute bottom-0.5 left-0 rounded-full bg-soft fill-accent/60;
+}
+@container (min-width: 44rem) {
+  .distribution-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr) minmax(0, 0.85fr);
+  }
+  .distribution-grid section + section {
+    @apply border-l border-line pl-5;
+  }
+}
+@container (max-width: 43.99rem) {
+  .distribution-grid section {
+    @apply min-w-0;
+  }
+  .distribution-grid dl {
+    @apply grid grid-cols-2 gap-x-5;
+  }
+  .distribution-grid dl > div {
+    @apply min-w-0;
+  }
+  .distribution-grid [data-group="项目"] dl {
+    @apply grid-cols-1;
+  }
+}
+
+@container (width < 20rem) {
+  .distribution-grid dl {
+    @apply grid-cols-1;
+  }
+}
+@container (width < 24rem) {
+  .distribution-grid [data-group="客户端"] dl {
+    @apply grid-cols-1;
+  }
+}
+
+/* 小屏保留关键词与筛选入口，条件展开时仍可逐项编辑。 */
+@media (width < 40rem) {
+  .list-filters > .act.filter-toggle,
+  .list-filters:not(:has(.filter-select)) > .act {
+    @apply flex-none;
+  }
+  .list-filters:has(.filter-toggle) .list-search {
+    @apply flex-1 basis-1/2;
+  }
+  .list-filters:not(:has(.filter-select)) .list-search {
+    @apply flex-1;
+  }
+  .list-filters:has(.filter-toggle[aria-expanded="false"])
+    > :is(.filter-select, .act:not(.filter-toggle)) {
+    display: none;
+  }
+  .list-filters:has(.filter-toggle[aria-expanded="true"]) > .filter-select {
+    @apply basis-[44%];
+  }
+}
+.analysis-panel {
+  @apply rounded-xl bg-soft px-4 py-3 space-y-2 max-sm:px-3;
+}
+.analysis-panel h2 {
+  @apply text-sm;
+}
+.analysis-panel .act:not(.primary, .danger) {
+  @apply bg-surface;
+}
+.analysis-panel summary {
+  @apply cursor-pointer text-muted text-xs hover:text-ink;
+}
+.analysis-panel > details[open] > summary {
+  @apply mb-2;
+}
+
+.workspace-options {
+  @apply text-[13px] min-w-0;
+}
+.workspace-options > summary {
+  @apply cursor-pointer text-muted hover:text-accent py-2;
+}
+.workspace-options[open] {
+  @apply space-y-3 rounded-xl border border-line p-4;
+}
+.workspace-options[open] > summary {
+  @apply text-ink font-medium py-0;
+}
+.distribution > summary {
+  @apply flex items-center gap-2 border-b border-line;
+}
+.distribution > summary::before {
+  content: "";
+  @apply size-2 border-r border-b -rotate-45;
+}
+.distribution[open] > summary::before {
+  @apply rotate-45;
+}
+@media (width < 40rem) {
+  .knowledge-search {
+    @apply grid grid-cols-6;
+  }
+  .knowledge-search .list-search {
+    @apply col-span-full;
+  }
+  .knowledge-search > .act {
+    @apply col-span-2 px-1;
+  }
+  .knowledge-search > .filter-select {
+    @apply order-last col-span-3;
+  }
+}
+
+/* 上传沿用工作区的控件、主题和内容宽度，批次与待处理结果始终平铺。 */
+.upload-drop {
+  @apply flex flex-col items-center gap-2 rounded-xl border border-dashed border-muted/50 bg-soft/40 px-4 py-7 text-center transition-colors;
+}
+.upload-drop[data-dragging="true"] {
+  @apply border-accent bg-wash text-accent;
+}
+.upload-row {
+  @apply grid-cols-[minmax(0,1fr)_auto] xl:grid-cols-[minmax(0,1fr)_5rem_27rem] items-center gap-2 px-4 py-2.5;
+}
+.upload-preview {
+  @apply m-auto max-h-[85dvh] w-[min(42rem,92vw)] rounded-xl bg-surface text-ink border border-line px-5 pb-5 space-y-3 wrap-anywhere backdrop:bg-black/40;
+}
+
+.hub-empty {
+  @apply flex flex-col items-center justify-center gap-2 px-4 py-8 text-muted text-center;
+}
+.folder-toolbar {
+  @apply grid min-w-0 items-start gap-3;
+}
+.folder-list {
+  @apply flex flex-wrap gap-1 max-h-56 overflow-auto min-w-0;
+}
+.folder-list button {
+  @apply inline-flex items-center gap-1.5 max-w-full min-h-(--control-height) rounded-(--control-radius) px-3 text-muted hover:bg-soft aria-pressed:bg-wash aria-pressed:text-accent aria-pressed:font-medium;
+}
+.folder-toolbar .list-search {
+  @apply flex-1;
+}
+@media (width >= 64rem) {
+  .hub-content > div > .folder-toolbar {
+    grid-template-columns: minmax(0, 1fr) minmax(22rem, 26rem);
+  }
 }

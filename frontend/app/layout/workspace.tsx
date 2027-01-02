@@ -4,6 +4,8 @@ import { usePathname } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import {
   Archive,
+  Files,
+  Upload,
   Search,
   Notebook,
   ListTodo,
@@ -33,6 +35,8 @@ const groups = [
     title: "知识库",
     pages: [
       ["knowledge", "知识中心", BookOpen],
+      ["personal", "个人库", Files],
+      ["upload", "上传", Upload],
       ["explore", "全局检索", Search],
       ["notebook", "知识专题", Notebook],
       ["projects", "项目目录", FolderPen],
@@ -52,7 +56,7 @@ const groups = [
     title: "归档维护",
     pages: [
       ["tools", "归档工具", Library],
-      ["storage", "同步与备份", HardDrive],
+      ["storage", "备份与迁移", HardDrive],
       ["trash", "回收站", Trash2],
       ["settings", "系统设置", Settings2],
     ],
@@ -60,7 +64,7 @@ const groups = [
 ] as const;
 
 /**
- * @function 各管理页共享导航和索引状态
+ * @function 各管理页共享导航、任务入口和概览错误提示
  * @param props 由文件路由提供当前页面
  * @return 支持缩减动画的响应式管理工作区
  */
@@ -71,7 +75,14 @@ export default function Workspace(props: { children: React.ReactNode }) {
     queryKey: ["dashboard"],
     queryFn: ({ signal }) => read("dashboard", {}, signal),
   });
-  const data = overview.data;
+
+  const queue = useQuery({
+    enabled: path !== "/workspace/jobs",
+    queryKey: ["ai-count"],
+    queryFn: ({ signal }) => read("ai-count", {}, signal),
+    refetchInterval: (isActive) =>
+      isActive.state.data?.running ? 3000 : 10000,
+  });
   const route = path.split("/").pop();
   const slug =
     route === "organize"
@@ -142,19 +153,6 @@ export default function Workspace(props: { children: React.ReactNode }) {
       <main className="hub-content">
         <div key={path}>
           <header className="hub-heading">
-            <div className="hub-kicker">
-              工作区 <span>/</span> {isJobs ? "任务" : group?.title}
-              <a
-                className={
-                  isJobs ? "act primary ml-auto" : "act ml-auto text-ink"
-                }
-                href="/workspace/jobs"
-                aria-current={isJobs ? "page" : undefined}
-              >
-                <ListTodo size={16} aria-hidden="true" />
-                AI 任务中心
-              </a>
-            </div>
             <h1>
               {isJobs
                 ? "AI 任务中心"
@@ -162,14 +160,19 @@ export default function Workspace(props: { children: React.ReactNode }) {
                   ? "索引与评估"
                   : current?.[1]}
             </h1>
-            {data && (
-              <div className="hub-metrics">
-                {data.sessions.toLocaleString()} 条会话 ·{" "}
-                {data.messages.toLocaleString()} 条记录 ·{" "}
-                {data.characters.toLocaleString()} 字 ·{" "}
-                {(data.size / 1048576).toFixed(1)} MB
-              </div>
-            )}
+            {!isJobs && (
+              <a
+                data-task-center
+                className="act ml-auto text-ink"
+                href="/workspace/jobs"
+              >
+                <ListTodo size={16} aria-hidden="true" />
+                AI 领取任务{" "}
+                {queue.data && (
+                  <span className="tabular-nums">{queue.data.count}</span>
+                )}
+              </a>
+            )}{" "}
           </header>
           {overview.error ? (
             <p role="alert">{overview.error.message}</p>

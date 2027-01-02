@@ -96,7 +96,14 @@ def verify(archive, windows):
                 }
                 if "--full" in args:
                     if (
-                        not {"archive_feedback", "archive_annotate", "archive_insights"}
+                        not {
+                            "archive_feedback",
+                            "archive_annotate",
+                            "archive_insights",
+                            "archive_cleanup_page",
+                            "archive_cleanup_propose",
+                            "archive_cleanup_apply",
+                        }
                         <= tools
                     ):
                         raise ValueError("完整 MCP 工具缺失")

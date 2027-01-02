@@ -24,9 +24,17 @@
 | 图片预览、导出 | view/home/components/preview.tsx、api/modules/archive.ts | services/pictures.py、services/maintenance.py |
 | 客户端、收录、回收站 | components/management/ | services/manage.py、integrations/ |
 | 知识中心和智能清理 | view/knowledge/、view/cleanup/、components/host-task.tsx | services/host_tasks.py、services/review_queue.py、services/insights.py |
+| AI 任务中心与进度 | view/jobs/、components/task-actions.tsx、components/ui/task-progress.tsx | services/ai_queue.py、services/host_tasks.py、services/cleanup_batches.py |
+| 上传、个人库和原件 | view/upload/、view/personal/、components/document-original.tsx | services/uploads.py、services/documents.py、services/retrieval.py |
 | 健康检查、同步和备份 | view/diagnostics/、view/storage/ | services/maintenance.py、core/desk.py |
 | MCP 工具声明和执行 | 宿主通过 stdio 调用 | mcp/schemas.py、mcp/mcp_tools.py、mcp/mcp_server.py |
 | 命令和系统集成 | 无网页依赖的命令可直接运行 | cli/launcher.py、cli/commands.py、infrastructure/ |
+
+## 任务中心
+
+- 网页从 `/ai-queue`、`/jobs` 和 `/cleanup-history` 读取领取状态、业务计数与清理批次，按票据指纹合并。顶部入口使用 `/ai-count`。领取队列串行执行，普通任务、上传请求和清理批次分别保存回执。
+- 网页通过 `POST /manage` 发送 `claim_tasks`、`queue_prompt` 或 `cancel_tasks`，使用确认时的指纹列表。取消在同步锁内核对当前票据，撤销对应写入权限后再通知本机执行进程停止。外部宿主进程由其客户端管理。
+- 本机执行使用独立临时会话，只开放当前任务所需的 MCP 工具。执行报告保存在本次服务内存中，最多 50 份。上传暂存区与正式索引分开，确认保存位置后才发布原件与提炼结果。
 
 ## 前端约定
 

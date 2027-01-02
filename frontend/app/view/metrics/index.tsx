@@ -13,6 +13,16 @@ export default function Metrics() {
     queryKey: ["facets"],
     queryFn: ({ signal }) => read("facets", {}, signal),
   });
+  const cards = useQuery({
+    queryKey: ["cards"],
+    queryFn: ({ signal }) => read("cards", {}, signal),
+  });
+  const active =
+    cards.data?.rows.filter(
+      (c) => !["已停用", "已被替代", "已废弃"].includes(c.status)
+    ) || [];
+  const sourced = active.filter((c) => c.timeline?.length);
+  const stale = sourced.filter((c) => c.timeline?.some((r) => r.stale));
   const f = facets.data;
   const [cases, setCases] = useState<string[][]>([]);
   const test = useQuery({
@@ -61,6 +71,31 @@ export default function Metrics() {
           只处理缺失或有变化的记录。初次生成时会读取历史正文，不调用外部模型。
         </p>
       </section>
+      <section className="hub-card">
+        <h2>知识质量</h2>
+        {cards.error && <p role="alert">{cards.error.message}</p>}
+        {cards.isLoading && <TaskProgress label="正在核对来源" />}
+        {cards.data && (
+          <>
+            <p>
+              使用中的条目 {active.length} · 附行号证据 {sourced.length} ·
+              来源变化 {stale.length} · 已过期{" "}
+              {active.filter((c) => c.expired).length}
+            </p>
+            <p>
+              待验证 {active.filter((c) => c.status === "待验证").length} ·
+              存在冲突 {active.filter((c) => c.status === "存在冲突").length} ·
+              已保存问答 {active.filter((c) => c.kind === "问答").length}
+            </p>
+            <p className="text-muted">
+              同一条目可能同时需要多项复核。已停用、已被替代及已废弃的条目不计入。
+            </p>
+            <a className="act" href="/workspace/notebook?inbox=1">
+              打开知识收件箱
+            </a>
+          </>
+        )}
+      </section>
       <details className="hub-card">
         <summary className="cursor-pointer">高级工具 · 检索评估</summary>
         <form
@@ -70,15 +105,14 @@ export default function Metrics() {
             const lines = String(new FormData(e.currentTarget).get("cases"))
               .trim()
               .split("\n")
-              .map((s) => s.trim().split(/\s+/, 2));
+              .map((s) => s.trim().split(/\s+(?=\S+$)/));
             if (JSON.stringify(lines) === JSON.stringify(cases))
               void test.refetch();
             else setCases(lines);
           }}
         >
           <p className="text-muted">
-            每行输入一个不含空格的检索词和期望会话
-            ID，用空格分隔。按默认排序检查前十条。
+            每行输入检索词和期望会话 ID，用空格分隔。按默认排序检查前十条。
           </p>
           <textarea
             required
@@ -94,7 +128,12 @@ export default function Metrics() {
             <>
               <b className="ml-3">
                 命中 {test.data.filter((t) => t.rank).length} /{" "}
-                {test.data.length}
+                {test.data.length} · 首位命中{" "}
+                {test.data.filter((t) => t.rank === 1).length} · 平均耗时{" "}
+                {Math.round(
+                  test.data.reduce((sum, t) => sum + t.ms, 0) / test.data.length
+                )}{" "}
+                ms
               </b>
               {test.data.map((t, i) => (
                 <p key={i}>

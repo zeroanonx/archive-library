@@ -142,27 +142,36 @@ def remove_on_rollback(db, target):
         target.unlink(missing_ok=True)
 
 
-def cursor_workspace(key):
+def cursor_workspaces(key, item, *, shared_trash=False):
     hits = []
     for path in (sources.CURSOR / "workspaceStorage").glob("*/state.vscdb"):
         with closing(sources.readonly(path)) as src:
             result = src.execute(
                 "SELECT value FROM ItemTable WHERE key='composer.composerData'"
             ).fetchone()
-            if result and any(
-                x["composerId"] == key
+            if not result:
+                continue
+            matches = [
+                x
                 for x in json.loads(result[0]).get("allComposers", [])
-            ):
+                if x["composerId"] == key
+            ]
+            if matches:
+                if len(matches) != 1 or matches[0].get("lastUpdatedAt") != item.get(
+                    "updated"
+                ):
+                    raise ValueError("Cursor 工作区会话状态已改变")
                 hits.append(path)
-    if len(hits) > 1:
+    # 同一全局会话可在多个工作区显示。仅回收站允许删除版本一致的全部引用。
+    if len(hits) > 1 and (not shared_trash or item.get("updated") is None):
         raise ValueError("多个 Cursor 工作区引用同一会话")
-    return hits[0] if hits else None
+    return hits
 
 
-def cursor(db, key, delete, workspace, global_db, item):
-    if workspace:
+def cursor(db, key, delete, workspaces, global_db, item):
+    for index in range(len(workspaces)):
         raw = db.execute(
-            "SELECT value FROM workspace.ItemTable WHERE key='composer.composerData'"
+            f"SELECT value FROM workspace{index}.ItemTable WHERE key='composer.composerData'"
         ).fetchone()[0]
         data = json.loads(raw)
         items = data["allComposers"]
@@ -180,7 +189,7 @@ def cursor(db, key, delete, workspace, global_db, item):
             matches[0].update(isArchived=False, archivedAt=None)
         if (
             db.execute(
-                "UPDATE workspace.ItemTable SET value=? WHERE key='composer.composerData'",
+                f"UPDATE workspace{index}.ItemTable SET value=? WHERE key='composer.composerData'",
                 (json.dumps(data, ensure_ascii=False),),
             ).rowcount
             != 1
@@ -200,11 +209,43 @@ def cursor(db, key, delete, workspace, global_db, item):
             raise ValueError("Cursor 消息未删除")
 
 
-def change(path, row, delete, directory, prefix, candidate=None, inventory=None):
+def verify_transcript(db, item, directory):
+    """不把客户端导出合集或其他会话共用的文件当作单条原始记录。"""
+    file = Path(item["file"])
+    if item.get("reader") != "transcript" or file.is_relative_to(directory / "exports"):
+        raise ValueError("此来源可能包含多条会话，不能删除整个导出文件")
+    if db.execute(
+        "SELECT 1 FROM tasks WHERE file=? UNION ALL SELECT 1 FROM bin_tasks WHERE file=? AND id<>? LIMIT 1",
+        (str(file), str(file), item["id"]),
+    ).fetchone():
+        raise ValueError("来源文件被多个会话引用")
+
+
+def descendants(db, key, table="session"):
+    """仅沿选定根会话的 parent_id 向下查找，按固定顺序绑定预览版本。"""
+    return [
+        list(r)
+        for r in db.execute(
+            f"""WITH RECURSIVE tree(id,parent_id,time_updated) AS (
+        SELECT id,parent_id,time_updated FROM {table} WHERE parent_id=?
+        UNION SELECT s.id,s.parent_id,s.time_updated FROM {table} s JOIN tree ON s.parent_id=tree.id
+    ) SELECT * FROM tree ORDER BY id""",
+            (key,),
+        )
+    ]
+
+
+def change(
+    path, row, delete, directory, prefix, candidate=None, inventory=None, children=None
+):
     """Attach known client databases only. Never trust a supplied file path."""
     uid = row["id"]
     source, key = uid.split(":", 1) if ":" in uid else ("codex", uid)
-    if delete and source in sources.catalog.EXTRA:
+    if (
+        delete
+        and source in sources.catalog.EXTRA
+        and (prefix != "bin_" or candidate is not None)
+    ):
         raise ValueError("此来源只读，请使用移除候选、取消归档或回收站")
     if not key or (source == "cursor" and ":" in key):
         raise ValueError("来源标识为空")
@@ -224,6 +265,9 @@ def change(path, row, delete, directory, prefix, candidate=None, inventory=None)
                 )
             else:
                 item = (inventory or Inventory(directory)).find(uid)
+                # 扩展客户端仅允许回收站内按发现规则定位的独立会话文件。
+                if delete and source in sources.catalog.EXTRA:
+                    verify_transcript(db, item, directory)
                 if item["file"] != row["file"]:
                     raise ValueError("来源路径已改变")
                 file = Path(item["file"])
@@ -251,17 +295,19 @@ def change(path, row, delete, directory, prefix, candidate=None, inventory=None)
                 if candidate is not None and transcripts and file != transcripts[0]:
                     raise ValueError("Cursor 转录路径已改变")
                 if candidate is None:
-                    workspace = cursor_workspace(key)
+                    workspaces = cursor_workspaces(
+                        key, item, shared_trash=delete and prefix == "bin_" and shared
+                    )
                 else:
                     if candidate.get("ambiguous"):
                         raise ValueError("多个 Cursor 工作区引用同一会话")
-                    workspace = (
-                        Path(candidate["workspace"])
+                    workspaces = (
+                        [Path(candidate["workspace"])]
                         if candidate.get("workspace")
-                        else None
+                        else []
                     )
-                if workspace:
-                    attach(db, workspace, "workspace")
+                for index, workspace in enumerate(workspaces):
+                    attach(db, workspace, f"workspace{index}")
                 global_db = sources.CURSOR / "globalStorage/state.vscdb"
                 if global_db.exists():
                     attach(db, global_db)
@@ -275,20 +321,29 @@ def change(path, row, delete, directory, prefix, candidate=None, inventory=None)
                     (uid, uid, uid),
                 ).fetchone():
                     raise ValueError("会话已收录或已移除")
-                if file.suffix == ".vscdb" and not workspace:
+                if file.suffix == ".vscdb" and not workspaces:
                     raise ValueError("未找到 Cursor 工作区")
                 if sources.candidate_stamp(candidate) != row["signature"]:
                     raise ValueError("候选来源已变化")
             if source == "codex":
                 codex(db, row, delete, stack)
             elif source == "opencode":
-                if (
-                    delete
-                    and db.execute(
-                        "SELECT 1 FROM origin.session WHERE parent_id=?", (key,)
-                    ).fetchone()
-                ):
-                    raise ValueError("存在关联子会话，请先在 OpenCode 处理")
+                if delete:
+                    # 在同一写事务里重新读取，预览后新建、移动、更新的子会话都不能被连带删除。
+                    tree = descendants(db, key, "origin.session")
+                    if tree != (children or []) or (
+                        tree and (prefix != "bin_" or candidate is not None)
+                    ):
+                        raise ValueError("关联子会话未确认或已变化，请重新预检")
+                    for child, parent, updated_at in tree:
+                        if (
+                            db.execute(
+                                "DELETE FROM origin.session WHERE id=? AND parent_id=? AND time_updated IS ?",
+                                (child, parent, updated_at),
+                            ).rowcount
+                            != 1
+                        ):
+                            raise ValueError("子会话状态已变化")
                 action = "DELETE FROM" if delete else "UPDATE"
                 sql = (
                     action
@@ -304,23 +359,25 @@ def change(path, row, delete, directory, prefix, candidate=None, inventory=None)
                 ):
                     raise ValueError("OpenCode 会话状态已变化")
                 if delete:
-                    for table in ("session", "message", "part"):
-                        field = "id" if table == "session" else "session_id"
-                        if db.execute(
-                            f"SELECT 1 FROM origin.{table} WHERE {field}=?", (key,)
-                        ).fetchone():
-                            raise ValueError("OpenCode 关联数据仍存在，操作已回滚")
+                    for removed in [key, *(c[0] for c in tree)]:
+                        for table in ("session", "message", "part"):
+                            field = "id" if table == "session" else "session_id"
+                            if db.execute(
+                                f"SELECT 1 FROM origin.{table} WHERE {field}=?",
+                                (removed,),
+                            ).fetchone():
+                                raise ValueError("OpenCode 关联数据仍存在，操作已回滚")
             else:
                 if source == "cursor":
                     # Verify inside the same write transaction that removes the source keys.
                     if candidate is None and shared:
-                        if not global_db or not workspace:
+                        if not global_db or not workspaces:
                             raise ValueError("Cursor 来源不完整")
                         if not version.startswith("cursor-v1:"):
                             raise ValueError("Cursor 旧索引需要更新，" + retry)
                         if sources.cursor_version(db, key, attached=True) != version:
                             raise ValueError("Cursor 会话内容已变化，" + retry)
-                    cursor(db, key, delete, workspace, global_db, item)
+                    cursor(db, key, delete, workspaces, global_db, item)
                 if delete and file.suffix != ".vscdb":
                     if (
                         file.resolve() != file
@@ -345,6 +402,7 @@ def change(path, row, delete, directory, prefix, candidate=None, inventory=None)
                     raise ValueError("索引版本已改变")
             db.execute("DELETE FROM selected WHERE id=?", (uid,))
             db.execute("DELETE FROM labels WHERE id=?", (uid,))
+            db.execute("DELETE FROM reading_plans WHERE id=?", (uid,))
             if not delete:
                 db.execute("REPLACE INTO baseline VALUES(?,-1,'')", (uid,))
             else:
@@ -376,10 +434,10 @@ class Inventory:
             raise ValueError("来源缺失或重复，请先同步")
         return items[uid][0]
 
-    def check(self, row, candidate=False, *, copying=False):
+    def check(self, row, candidate=False, *, copying=False, trash=False):
         uid = row["id"]
         source, key = uid.split(":", 1) if ":" in uid else ("codex", uid)
-        if not copying and source in sources.catalog.EXTRA:
+        if not copying and source in sources.catalog.EXTRA and (not trash or candidate):
             raise ValueError("来源只读，可移入回收站")
         if source == "codex":
             if candidate:
@@ -406,15 +464,20 @@ class Inventory:
                 raise ValueError("来源已变化，请先同步")
         if source == "opencode":
             with closing(sources.readonly(sources.OPEN)) as conn:
-                if conn.execute(
-                    "SELECT 1 FROM session WHERE parent_id=?", (key,)
-                ).fetchone():
+                tree = descendants(conn, key)
+                if tree and (not trash or candidate):
                     raise ValueError("存在关联子会话")
-        if source == "cursor" and (
-            item.get("ambiguous")
-            or (Path(item["file"]).suffix == ".vscdb" and not item.get("workspace"))
-        ):
-            raise ValueError("工作区缺失或重复")
+                return tree
+        if source == "cursor":
+            shared = Path(item["file"]).suffix == ".vscdb"
+            if shared and not item.get("workspace"):
+                raise ValueError("工作区缺失或重复")
+            if item.get("ambiguous"):
+                cursor_workspaces(
+                    key,
+                    item,
+                    shared_trash=trash and not candidate and shared and not copying,
+                )
 
 
 def preflight(db, directory, body):
@@ -425,6 +488,7 @@ def preflight(db, directory, body):
     table = "bin_tasks" if body.get("trash") else "tasks"
     inventory = Inventory(directory)
     blocked = []
+    children = {}
     ready = []
     for r in rows:
         try:
@@ -451,11 +515,16 @@ def preflight(db, directory, body):
                 ).fetchone()
                 if not row:
                     raise ValueError("索引版本或状态已变化")
-            inventory.check(row, candidate)
+            tree = inventory.check(row, candidate, trash=body.get("trash") is True)
+            if tree:
+                children[uid] = tree
+            if not candidate and uid.partition(":")[0] in sources.catalog.EXTRA:
+                verify_transcript(db, inventory.find(uid), directory)
             ready.append(uid)
         except sources.ERRORS as exc:
             blocked.append({"id": r["id"], "reason": str(exc)[:160]})
     return {
+        **({"children": children} if children else {}),
         "ready": ready,
         "blocked": blocked,
         "message": f"可继续 {len(ready)} 条，需处理 {len(blocked)} 条",

@@ -1,4 +1,5 @@
 export type Library = {
+  searches?: { name: string; filters: Record<string, string> }[];
   clients: string[];
   chooseClients: boolean;
   name: string;
@@ -25,6 +26,9 @@ export type Message = {
   role: string;
   body: string;
   images?: number;
+  parts?: string[];
+  hidden?: number[];
+  plan?: string;
 };
 
 export type Finding = Pick<
@@ -55,9 +59,27 @@ export type Overview = {
   }[];
   schedule: { enabled: boolean; loaded: boolean; time: string };
 };
+type SourceChildren = Record<string, [string, string, number | null][]>;
 export type Operation = {
+  delivery?: "copy" | "queue";
+  delegate?: boolean;
+  children?: SourceChildren;
+  snapshot?: string;
+  area?: "personal" | "public";
+  skip?: number;
+  q?: string;
+  password?: string;
+  draft?: boolean;
+  accept?: boolean;
+  ticket?: string;
+  filters?: Record<string, string>;
+  documents?: Pick<Session, "id" | "signature">[];
+  content?: string;
+  previous?: { id: string; signature: string };
   question?: string;
+  questionScope?: { ids: string[] } | { filters: Record<string, string> };
   scope?: {
+    decision?: "复核";
     project?: string;
     start?: string;
     end?: string;
@@ -81,6 +103,7 @@ export type Operation = {
   field?: string;
   value?: string | boolean;
   action: string;
+  plan?: string;
   request?: string;
   keep?: number;
   folder?: string;
@@ -98,6 +121,15 @@ export type Operation = {
   project?: string;
 };
 export type Outcome = {
+  taskIds?: string[];
+  children?: SourceChildren;
+  text?: string;
+  messages?: [number, string][];
+  next?: number | null;
+  prompt?: string;
+  snapshot?: string;
+  id?: string;
+  signature?: string;
   path?: string;
   blocked?: { id: string; reason: string }[];
   ready?: string[];

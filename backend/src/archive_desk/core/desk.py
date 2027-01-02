@@ -443,6 +443,16 @@ def sync(db, directory, args, initial=frozenset()):
                 remove(db, uid)
             continue
         errors.append([uid, "来源缺失，保留旧索引"])
+    if (
+        args.cmd == "sync"
+        and db.execute(
+            "SELECT 1 FROM archive_options WHERE key='document_folder' AND value='1'"
+        ).fetchone()
+    ):
+        from archive_desk.services import documents, uploads
+
+        with uploads.storage(directory, create=True) as queue:
+            documents.ingest_folder(db, directory, errors, queue)
     added = sum(uid not in previous for (uid,) in db.execute("SELECT id FROM tasks"))
     with db:
         db.execute(
@@ -467,6 +477,9 @@ def sync(db, directory, args, initial=frozenset()):
                 [(str(x[0]), str(x[1])[:200]) for x in errors],
             )
         insights.automatic(db, directory)
+        from archive_desk.services import host_tasks
+
+        host_tasks.schedule_reviews(db, directory / DB)
     counts = Counter(
         r[0].split(":", 1)[0] if ":" in r[0] else "codex"
         for r in db.execute("SELECT id FROM tasks")

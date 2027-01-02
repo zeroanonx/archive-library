@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import shutil
 import sqlite3
 import tempfile
 import zipfile
@@ -53,8 +54,15 @@ def _index_errors(db, full):
 def health(db, directory, sensitive=False, full=False):
     issues = []
 
-    def issue(kind, uid="", reason=""):
-        issues.append({"kind": kind, "id": uid, "reason": reason})
+    def issue(kind, uid="", reason="", line=None):
+        issues.append(
+            {
+                "kind": kind,
+                "id": uid,
+                "reason": reason,
+                **({"line": line} if line else {}),
+            }
+        )
 
     if sensitive:
         cache = scan_cache.ScanCache(db, "sensitive", full)
@@ -64,7 +72,7 @@ def health(db, directory, sensitive=False, full=False):
             for line, name in cache.get(
                 scan_cache.key(uid, signature), lambda uid=uid: _sensitive(db, uid)
             ):
-                issue(name, uid, f"第 {line} 行")
+                issue(name, uid, f"第 {line} 行", line)
             for value in (title, alias):
                 for name, pattern in insights.SECRETS.items():
                     if pattern.search(value or ""):
@@ -110,7 +118,7 @@ def health(db, directory, sensitive=False, full=False):
         images = collection.inspect_archive(db, "images", full)
         stats = {k: images[k] + duplicates[k] for k in ("checked", "reused")}
         for r in images["issues"]:
-            issue("失效图片", r["id"], r["reason"])
+            issue("失效图片", r["id"], r["reason"], r.get("line"))
     return {
         **stats,
         "counts": dict(Counter(i["kind"] for i in issues)),
@@ -118,6 +126,46 @@ def health(db, directory, sensitive=False, full=False):
         "total": len(issues),
         "skipped": 0 if sensitive else images["skipped"],
     }
+
+
+def encrypted_zip(path, mode, password):
+    """只在用户选择加密时加载可选依赖。缺失时禁止降级为明文。"""
+    if (
+        not isinstance(password, str)
+        or not 12 <= len(password) <= 256
+        or not password.strip()
+    ):
+        raise ValueError("迁移密码请使用 12 至 256 个字符")
+    try:
+        import pyzipper
+    except ImportError as exc:
+        raise ValueError("加密迁移需要在后台 Python 环境安装 pyzipper") from exc
+    archive = pyzipper.AESZipFile(path, mode)
+    archive.setpassword(password.encode())
+    if mode == "w":
+        archive.setencryption(pyzipper.WZ_AES, nbits=256)
+    return archive
+
+
+def unpack_migration(path, tmp, password):
+    if not path.name.startswith("archive-migration-aes-"):
+        return path
+    dest = Path(tmp) / "migration.zip"
+    try:
+        with encrypted_zip(path, "r", password) as archive:
+            if archive.namelist() != ["migration.zip"]:
+                raise ValueError("加密迁移包结构异常")
+            member = archive.getinfo("migration.zip")
+            if (
+                member.wz_aes_strength != 3
+                or member.file_size > shutil.disk_usage(tmp).free
+            ):
+                raise ValueError("加密格式无效或可用空间不足")
+            with archive.open(member) as source, dest.open("xb") as output:
+                shutil.copyfileobj(source, output)
+    except (RuntimeError, AttributeError, zipfile.BadZipFile) as exc:
+        raise ValueError("密码错误或加密迁移包已损坏") from exc
+    return dest
 
 
 def package(db, path, args):
@@ -215,6 +263,17 @@ def package(db, path, args):
             if z.testzip():
                 raise ValueError("压缩包校验失败")
         output = folder / ("archive-" + mode + "-" + Path(temp).name + ".zip")
+        if "password" in args:
+            if not migration:
+                raise ValueError("仅迁移包支持密码")
+            encrypted = Path(temp) / "encrypted.zip"
+            with encrypted_zip(encrypted, "w", args["password"]) as archive:
+                archive.write(dest, "migration.zip")
+            with encrypted_zip(encrypted, "r", args["password"]) as archive:
+                if archive.testzip():
+                    raise ValueError("加密迁移包校验失败")
+            output = folder / ("archive-migration-aes-" + Path(temp).name + ".zip")
+            dest = encrypted
         dest.replace(output)
     db.rollback()
     if not migration:
@@ -249,6 +308,23 @@ def dashboard(db, path):
         "characters": insights.characters(db),
         "size": path.stat().st_size,
         "policy": cfg,
+        "reviewSchedule": bool(
+            table("archive_options")
+            and db.execute(
+                "SELECT 1 FROM archive_options WHERE key='review_schedule' AND value='1'"
+            ).fetchone()
+        ),
+        "documentFolder": bool(
+            table("archive_options")
+            and db.execute(
+                "SELECT 1 FROM archive_options WHERE key='document_folder' AND value='1'"
+            ).fetchone()
+        ),
+        "migrations": sorted(
+            p.name
+            for p in (path.parent / "downloads").glob("archive-migration-*.zip")
+            if p.is_file() and p.resolve() == p
+        ),
         "ai": insights.ai_queue(db)
         if table("archive_options") and table("insights")
         else {"enabled": False, "pending": 0},

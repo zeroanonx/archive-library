@@ -4,7 +4,7 @@ import math
 import re
 from collections import defaultdict
 
-from archive_desk.services import catalog, project_names, retrieval
+from archive_desk.services import catalog, project_names, retrieval, semantic
 
 
 def values(args, key):
@@ -17,7 +17,7 @@ def snippet(value, q):
     return ("…" if i else "") + value[i : i + 240]
 
 
-def search(db, args):
+def search(db, args, *, ids_only=False):
     q = args.get("q", "").strip()
     if len(q) > 200:
         raise ValueError("检索词最多 200 字")
@@ -134,9 +134,13 @@ def search(db, args):
                 "pinned",
                 "starred",
                 "related",
+                "must",
+                "anyOf",
+                "exclude",
             )
         )
     )
+    stale = set()
     linked = set()
     for card in catalog.cards(db, kind):
         if (
@@ -146,6 +150,10 @@ def search(db, args):
             and card["status"] == "已停用"
         ):
             continue
+        if catalog.expired(card):
+            if status == "当前有效":
+                continue
+            card["expired"] = True
         if (
             show_cards
             and not card["ids"]
@@ -158,22 +166,66 @@ def search(db, args):
             )
         ):
             standalone.append(card)
+        outdated = catalog.expired(card) or any(
+            r["stale"] for r in catalog.timeline(db, card)
+        )
+        if outdated and status == "当前有效":
+            continue
         for uid in card["ids"]:
             if uid in eligible:
                 linked.add(uid)
+                if outdated:
+                    stale.add(uid)
                 # 自定义条目名可能与摘要、分类等索引字段重名，类型筛选仍用原值。
                 field = "图片文字" if card["kind"] == "图片文字" else "知识"
-                fields[uid][field].append((card["title"] + " " + card["body"], None))
+                fields[uid][field].append(
+                    (" ".join([card["title"], card["body"], *card["aliases"]]), None)
+                )
     if status or kind:
         eligible = {uid: r for uid, r in eligible.items() if uid in linked}
     role = next((k for k, v in catalog.ROLES.items() if v == scope), "")
-    if by_message or role or (q and not scope):
+    vector = args.get("vector") in ("1", True)
+    terms = retrieval.features(q) if vector else set()
+    # 消息日期只约束消息所属范围。查标题、项目等字段时无须正文也含同一关键词。
+    if by_message:
+        dated = {
+            uid
+            for (uid,) in db.execute(
+                "SELECT DISTINCT id FROM entries WHERE substr(time,1,10) BETWEEN ? AND ?",
+                (start, end),
+            )
+        }
+        eligible = {uid: r for uid, r in eligible.items() if uid in dated}
+    # 附加词按会话取交集，可分布在不同消息。日期和角色与主查询保持一致。
+    clauses = []
+    params = [role, role, int(by_message), start, end]
+    for mode in ("must", "anyOf", "exclude"):
+        raw = args.get(mode, "")
+        if not isinstance(raw, str) or len(raw) > 200:
+            raise ValueError("每组正文条件最多 200 字")
+        words = list(dict.fromkeys(w.strip() for w in raw.split("|") if w.strip()))
+        if not words:
+            continue
+        params.extend(words)
+        tests = ["MAX(instr(lower(coalesce(body,'')),lower(?)))>0"] * len(words)
+        condition = (" AND " if mode == "must" else " OR ").join(tests)
+        clauses.append(("NOT " if mode == "exclude" else "") + "(" + condition + ")")
+    if clauses:
+        # 仅拼接内部固定表达式，用户输入全部绑定，多个条件只遍历一次正文。
+        sql = """SELECT id FROM entries WHERE (?='' OR role=?)
+            AND (?=0 OR substr(time,1,10) BETWEEN ? AND ?) GROUP BY id HAVING """ + " AND ".join(
+            clauses
+        )
+        found = {uid for (uid,) in db.execute(sql, params)}
+        eligible = {uid: r for uid, r in eligible.items() if uid in found}
+    if role or (q and not scope):
         # Existing FTS contains every two-character Chinese term of each indexed turn.
         # Use it only as a prefilter. Literal comparison still verifies the exact message.
         pair = re.search(r"[\u3400-\u9fff]{2}", q)
         candidates = None
         if (
             pair
+            and not terms
             and catalog.exists(db, "turn_terms")
             and not db.execute("SELECT 1 FROM dirty_turns LIMIT 1").fetchone()
         ):
@@ -186,7 +238,7 @@ def search(db, args):
             }
         for uid in list(eligible):
             if candidates is not None and uid not in candidates:
-                if by_message or role:
+                if role:
                     del eligible[uid]
                 continue
             # Read only the matching window from SQLite, never hydrate entire transcripts.
@@ -206,10 +258,32 @@ def search(db, args):
             ).fetchone()
             if row:
                 fields[uid][catalog.ROLES.get(row[0], row[0])].append((row[2], row[1]))
-            elif by_message or role:
-                del eligible[uid]
-    vector = args.get("vector") in ("1", True)
-    terms = retrieval.features(q) if vector else set()
+            elif terms:
+                # 原文精确匹配优先，向量查询才扫描候选消息，保留最相关的原始行。
+                best = 0
+                for author, line, body in db.execute(
+                    """SELECT role,line,body FROM entries
+                    WHERE id=? AND (?='' OR role=?) AND (?=0 OR substr(time,1,10) BETWEEN ? AND ?) ORDER BY line""",
+                    (uid, role, role, int(by_message), start, end),
+                ):
+                    tokens = retrieval.features(body)
+                    score = len(tokens & terms) / math.sqrt(max(1, len(tokens)))
+                    if score > best:
+                        best = score
+                        fields[uid][catalog.ROLES.get(author, author)] = [(body, line)]
+    similarities = {}
+    if q and args.get("semantic") in ("1", True):
+        # 向量召回只使用可展示的标题、摘要、知识与结论，避免将全部原文发给模型。
+        texts = dict.fromkeys(
+            text[:512]
+            for uid in eligible
+            for label, items in fields[uid].items()
+            if label in ("标题", "摘要", "知识", "结论")
+            and (not scope or label == scope)
+            for text, _ in items
+            if text
+        )
+        similarities = semantic.scores(q, texts)
     hits = []
     for uid, r in eligible.items():
         groups = fields[uid]
@@ -225,6 +299,11 @@ def search(db, args):
                         + int(label in ("结论", "标题", "知识"))
                         + int(text.casefold() == q.casefold())
                     )
+                elif (
+                    label in ("标题", "摘要", "知识", "结论")
+                    and similarities.get(text[:512], 0) > 0
+                ):
+                    score = similarities[text[:512]]
                 elif terms:
                     tokens = retrieval.features(text)
                     score = len(tokens & terms) / math.sqrt(
@@ -243,6 +322,7 @@ def search(db, args):
             text = next(iter(groups["摘要"]), ("", None))[0]
             field = "摘要"
         r.update(
+            staleEvidence=uid in stale,
             category=next(iter(groups["分类"]), ("", None))[0],
             tags=[v for v, _ in groups["标签"]],
             snippet=snippet(text, q),
@@ -253,6 +333,8 @@ def search(db, args):
             score=round(score, 3),
         )
         hits.append(r)
+    if ids_only:
+        return {hit["id"] for hit in hits}
     if anchor:
         hits.sort(key=lambda r: -len(r["shared"]))
     elif q:
@@ -291,14 +373,38 @@ def context(db, args):
     budget = max(256, min(20000, int(args.get("budget", 4000))))
     excerpts = []
     used = 2
+    cards = []
+    for card in result["cards"]:
+        item = {k: card[k] for k in ("key", "kind", "title", "status")}
+        if card.get("expired"):
+            item["expired"] = True
+        item["snippet"] = snippet(card["body"], args.get("q", ""))
+        length = len(json.dumps(item, ensure_ascii=False)) + 2
+        if used + length <= budget:
+            cards.append(item)
+            used += length
     for row in result["rows"]:
         item = {
             k: row[k]
-            for k in ("id", "project", "chineseName", "field", "line", "snippet")
+            for k in (
+                "id",
+                "project",
+                "chineseName",
+                "field",
+                "line",
+                "snippet",
+                "staleEvidence",
+            )
         }
         length = len(json.dumps(item, ensure_ascii=False)) + 2
         if used + length > budget:
             break
         used += length
         excerpts.append(item)
-    return {"total": result["total"], "rows": excerpts, "characters": used}
+    return {
+        "total": result["total"],
+        "rows": excerpts,
+        "characters": used,
+        "cards": cards,
+        "cardTotal": result["cardTotal"],
+    }

@@ -2,6 +2,7 @@
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -91,6 +92,45 @@ class ProtocolTest(unittest.TestCase):
         )
         self.assertEqual(self.call("library")["name"], "临时库")
 
+    def test_upload_protocol(self):
+        self.setup_library()
+        doc = self.confirmed(
+            "write_document", name="外部.md", content="资料内容" * 7000
+        )
+        self.assertNotIn("ticket", self.call("next_task"))
+        # 模拟网页已针对这一版本发放票据，验证真正的 stdio 请求和回执。
+        with sqlite3.connect(self.library / ".uploads" / "queue.sqlite3") as queue:
+            queue.execute(
+                "INSERT INTO requests VALUES(?,?,?)",
+                (doc["id"], "approved", 4102444800),
+            )
+        queue.close()
+        ticket = self.call("next_task")["ticket"]
+        self.call("upload_read", ticket="invalid", fail=True)
+        self.call("upload_read", ticket=ticket, skip=3, fail=True)
+        page = self.call("upload_read", ticket=ticket)
+        self.assertEqual(page["next"], 3)
+        note = {
+            "summary": "摘要",
+            "category": "资料",
+            "keywords": [],
+            "tags": [],
+            "files": [],
+            "conclusion": "结论",
+            "facts": [],
+            "review": {
+                "decision": "保留",
+                "confidence": 95,
+                "reason": "有用",
+                "flags": [],
+            },
+        }
+        self.call("upload_result", ticket=ticket, note=note, fail=True)
+        self.assertIsNone(self.call("upload_read", ticket=ticket, skip=3)["next"])
+        self.call("upload_result", ticket=ticket, note=note)
+        self.call("upload_result", ticket=ticket, note=note, fail=True)
+        self.assertNotIn("ticket", self.call("next_task"))
+
     def test_manifest_and_access(self):
         spec = json.loads((PLUGIN / "mcp.json").read_text())["mcpServers"][
             "archive-desk"
@@ -98,7 +138,7 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(spec["type"], "stdio")
         self.assertTrue((PLUGIN / spec["args"][-2]).is_file())
         tools = self.request("tools/list")["result"]["tools"]
-        self.assertEqual(len({t["name"] for t in tools}), 72)
+        self.assertEqual(len({t["name"] for t in tools}), 80)
         self.assertTrue(
             all(not t["inputSchema"]["additionalProperties"] for t in tools)
         )
@@ -304,6 +344,51 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(len(list(project.glob("*.jsonl"))), 2)
         self.assertEqual(self.call("review", scope="short")["total"], 0)
         self.assertEqual(self.call("sessions", trash=True)["total"], 1)
+
+    def test_paragraph_review_is_advice(self):
+        self.setup_library()
+        folder = self.library / "inbox" / "sample"
+        folder.mkdir(parents=True, exist_ok=True)
+        body = "需要保留\n\n可以删减"
+        (folder / "parts.jsonl").write_text(
+            json.dumps({"role": "user", "content": body}) + "\n"
+        )
+        self.call("sync")
+        item = self.call("insights", deep=True)
+        row = {k: item[k] for k in ("id", "signature")}
+        review = {
+            "decision": "保留",
+            "reason": "含结论",
+            "flags": [],
+            "confidence": 92,
+            "paragraphs": [{"line": 1, "part": 2, "reason": "重复"}],
+        }
+        self.call("annotate", **row, note={"review": review})
+        self.assertEqual(self.call("messages", id=row["id"])["rows"][0]["body"], body)
+        self.assertEqual(self.call("review", scope="smart")["total"], 1)
+        self.assertEqual(
+            self.call("review", scope="all")["rows"][0]["review"]["paragraphs"],
+            review["paragraphs"],
+        )
+        self.assertTrue((folder / "parts.jsonl").exists())
+        # 网页生成票据，再经真实 stdio 领取和写回，原文始终可检索。
+        sys.path.insert(0, str(PLUGIN.parents[1] / "backend/src"))
+        self.addCleanup(sys.path.pop, 0)
+        from archive_desk.services import cleanup_batches
+
+        db = sqlite3.connect(self.library / "archive-desk.sqlite3")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        snapshot = cleanup_batches.listing(db)["snapshot"]
+        cleanup_batches.begin(db, {"kind": "execute", "snapshot": snapshot})
+        ticket = db.execute("SELECT ticket FROM cleanup_batches").fetchone()[0]
+        page = self.call("cleanup_page", ticket=ticket)
+        self.assertEqual(page["rows"][0]["scope"], "partial")
+        out = self.call("cleanup_apply", ticket=ticket, page=page["page"])
+        self.assertEqual(out["counts"], {"partial": 1})
+        self.call("cleanup_apply", ticket=ticket, page=page["page"], fail=True)
+        self.assertEqual(self.call("review", scope="smart")["total"], 0)
+        self.assertEqual(self.call("messages", id=row["id"])["rows"][0]["body"], body)
 
     def test_host_ai_and_preflight(self):
         self.setup_library()

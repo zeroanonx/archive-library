@@ -1,4 +1,5 @@
 "use client";
+import { useDashboard } from "@/hooks";
 import { useToast } from "@/components/ui/toast";
 
 import { ProjectLabel } from "@/components/ui/project-label";
@@ -322,7 +323,7 @@ export function Management(props: {
     onFilter: () => setIds([]),
   });
   const logs = useFilteredList(overview.data?.logs || [], {
-    placeholder: "搜索同步时间或异常原因",
+    placeholder: "同步时间或异常原因",
     text: (r) => [r.at, r.detail],
     fields: { 同步状态: (r) => (r.pending ? "待处理" : "已完成") },
   });
@@ -336,7 +337,7 @@ export function Management(props: {
   }, []);
   /** @function 提交时只使用已展示的会话版本，来源永久删除必须逐批输入确认词
    * @param action 回收、还原、取消归档或永久删除
-   * @param targets 检查结果传入当前快照，其他入口使用已选择的会话
+   * @param targets 清空回收站传入全部页快照，其他操作仅使用指定或勾选的会话
    */
   function prepare(
     action: "trash" | "recover" | "unarchive" | "delete" | "dismiss" | "purge",
@@ -373,8 +374,14 @@ export function Management(props: {
         rows: targets.map(({ id, signature }) => ({ id, signature })),
       },
       items: targets,
-      label: labels[action],
-      hint: hints[action],
+      label:
+        trash && action === "delete" && targets === bin.data
+          ? "清空回收站并删除来源"
+          : labels[action],
+      hint:
+        (trash && action === "delete" && targets === bin.data
+          ? "将清空整个回收站，包含所有分页及筛选外的会话。"
+          : "") + hints[action],
       phrase:
         action === "purge"
           ? "删除来源 " + count
@@ -504,6 +511,25 @@ export function Management(props: {
                 ) : (
                   check.error?.message || check.data?.message
                 )}
+                {check.data?.children && (
+                  <details className="text-critical">
+                    <summary>核对将同时删除的 OpenCode 子会话</summary>
+                    <div className="max-h-40 overflow-auto wrap-anywhere">
+                      {Object.entries(check.data.children).map(
+                        ([root, tree]) => (
+                          <section key={root}>
+                            <b>{root}</b>
+                            {tree.map(([id, parent]) => (
+                              <p key={id}>
+                                {parent} → {id}
+                              </p>
+                            ))}
+                          </section>
+                        )
+                      )}
+                    </div>
+                  </details>
+                )}
                 <div className="max-h-40 overflow-auto">
                   {blocked.map((item) => (
                     <p className="text-critical wrap-anywhere" key={item.id}>
@@ -565,7 +591,11 @@ export function Management(props: {
                   (!!confirm.phrase && phrase !== confirm.phrase)
                 }
                 onClick={() =>
-                  task.mutate({ ...confirm.operation, confirm: phrase })
+                  task.mutate({
+                    ...confirm.operation,
+                    confirm: phrase,
+                    children: deletion ? check.data?.children : undefined,
+                  })
                 }
               >
                 确认{confirm.label}
@@ -611,19 +641,34 @@ export function Management(props: {
             {trash && (
               <>
                 {binList.controls}
-                <div className="hub-row">
-                  <ListSelection
-                    page={binList.page}
-                    matched={visible}
-                    selected={ids}
-                    change={setIds}
-                  />
-                  <span>
-                    已选 {selected.length} / {visible.length}
-                  </span>
+                <div className="sticky top-0 z-10 bg-surface py-2 border-b border-line">
+                  <div className="hub-row">
+                    {/* 清空使用全库回收站快照，不跟随当前页、勾选项或筛选条件。 */}
+                    <ListSelection
+                      page={binList.page}
+                      matched={visible}
+                      selected={ids}
+                      change={setIds}
+                    />
+                    <span>
+                      已选 {selected.length} / {visible.length}
+                    </span>
+                    <button
+                      className="act danger ml-auto"
+                      disabled={
+                        pending ||
+                        bin.isFetching ||
+                        !bin.isSuccess ||
+                        !bin.data?.length
+                      }
+                      onClick={() => prepare("delete", bin.data)}
+                    >
+                      清空回收站并删除来源（{bin.data?.length ?? 0}）
+                    </button>
+                  </div>
+                  {!!selected.length && actions}
                 </div>
-                {!!selected.length && actions}
-                <div className="divide-y divide-line max-h-[60dvh] overflow-auto">
+                <div className="divide-y divide-line">
                   {binList.page.map((row) => (
                     <label
                       key={row.id}
@@ -669,7 +714,6 @@ export function Management(props: {
             )}
             {info && panel === "sync" && (
               <>
-                <HostTask kind="sync" />
                 <div className="flex justify-between items-center">
                   <b>从本机来源更新索引</b>
                   <button
@@ -680,13 +724,14 @@ export function Management(props: {
                     立即同步
                   </button>
                 </div>
+                <SyncIssues />
                 <Schedule
                   key={JSON.stringify(info.schedule)}
                   schedule={info.schedule}
                   save={task.mutate}
                 />
                 <a className="act" href="/workspace/storage">
-                  同步异常与备份
+                  备份与迁移
                 </a>
                 <h3>同步日志</h3>
                 {!info.logs.length && (
@@ -742,7 +787,7 @@ export function Management(props: {
                     </div>
                   ))}
                 </div>
-                <p className="text-muted">
+                <p className="text-muted text-xs">
                   总字数按已归档正文与代码补丁的字符数统计，含空格和换行，不含标题、附件原件和回收站。
                 </p>
                 <div className="setting-group">
@@ -754,7 +799,7 @@ export function Management(props: {
                     onClick={() => task.mutate({ action: "open-directory" })}
                   >
                     <FolderOpen size={18} className="shrink-0 text-muted" />
-                    <span className="min-w-0 flex-1 basis-40 break-all font-mono text-[13px]">
+                    <span className="min-w-0 flex-1 basis-48 wrap-anywhere font-mono text-[13px]">
                       {info.directory}
                     </span>
                     <span className="ml-auto text-[13px] font-medium text-accent">
@@ -969,6 +1014,9 @@ export function Management(props: {
         <h2 className="text-base font-semibold">
           {confirm?.label || "会话操作"}
         </h2>
+        <a data-task-center className="act ml-auto" href="/workspace/jobs">
+          AI 领取任务
+        </a>
         <button
           aria-label="关闭管理窗口"
           disabled={pending}
@@ -1017,6 +1065,44 @@ function Targets(props: { rows: Finding[]; library?: Library }) {
     </div>
   );
 }
+/** @function 仅在同步页读取最近完整同步的异常，未返回数据时不显示零异常
+ * @return 异常列表、筛选和宿主诊断入口
+ */
+function SyncIssues() {
+  const { data, error } = useDashboard();
+  const issues = useFilteredList(data?.issues || [], {
+    placeholder: "搜索异常原因或会话 ID",
+    text: (r) => [r.id, r.reason],
+  });
+  return (
+    <>
+      {error && <p role="alert">{error.message}</p>}
+      <details className="hub-card" open={!!data?.issues.length}>
+        <summary>
+          同步异常与诊断{data && " · " + data.issues.length + " 项"}
+        </summary>
+        <p className="text-muted">
+          重新同步会检查全部已接入来源，保留异常会话的已有索引。
+        </p>
+        <HostTask kind="sync" />
+        {data && (
+          <>
+            {" "}
+            {!!data.issues.length && issues.controls}
+            {issues.active && !issues.matched.length && <p>暂无匹配异常</p>}
+            {issues.page.map((r, i) => (
+              <p key={i}>
+                {r.id} · {r.reason}
+              </p>
+            ))}
+            {issues.pager}
+          </>
+        )}
+      </details>
+    </>
+  );
+}
+
 /** @function 提交本机时区每日计划，并区分已配置和实际加载状态
  * @param props 当前定时任务及保存入口
  * @return 时间选择和开关表单

@@ -359,6 +359,8 @@ def records(item):
             if not isinstance(msg, dict):
                 continue
             item["project"] = x.get("cwd") or x.get("project") or item["project"]
+            if source == "documents" and x.get("type") == "document":
+                item["title"] = x["title"]
             body = text(msg.get("content"))
             role = x.get("role") or msg.get("role")
             if source == "cursor" and role == "user" and "<user_query>" in body:

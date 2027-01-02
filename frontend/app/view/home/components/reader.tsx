@@ -1,3 +1,4 @@
+import { DocumentOriginal } from "@/components/document-original";
 import { ProjectLabel } from "@/components/ui/project-label";
 import { TaskProgress } from "@/components/ui/task-progress";
 
@@ -13,11 +14,12 @@ import {
   MessagesSquare,
   Layers,
 } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { clientOf, sessionTitle } from "@/utils";
 import { clientNames } from "@/constants";
-import { read } from "@/api";
+import { useAction } from "@/hooks";
+import { download, read } from "@/api";
 import type { Session, Message } from "@/type";
 
 import { Body } from "@/view/home/components/preview";
@@ -37,12 +39,33 @@ export function Reader(props: {
   chineseNames?: Record<string, string>;
 }) {
   const { session, keyword } = props;
+  const undo = useAction();
+  const bookmark = useAction();
+  const documentDownload = useMutation({
+    mutationFn: () => download("original", false, session),
+    retry: false,
+  });
+  const [local, searchLocal] = useState("");
+  const term = local || keyword;
+  const progressKey = JSON.stringify([
+    "desk-reading",
+    session.id,
+    session.signature,
+  ]);
+  // 取证跳转和全文检索必须显示命中所在的原始消息。
+  const [original, showOriginal] = useState(
+    () =>
+      !!keyword ||
+      sessionStorage.getItem("archive-line")?.startsWith(session.id + ":") ===
+        true
+  );
   const [mode, setMode] = useState("all");
   const [index, setIndex] = useState(0);
   const thread = useRef<HTMLDivElement>(null);
   const { data, error, isPending } = useQuery({
-    queryKey: ["messages", session.id],
-    queryFn: ({ signal }) => read("messages", { id: session.id }, signal),
+    queryKey: ["messages", session.id, session.signature],
+    queryFn: ({ signal }) =>
+      read("messages", { id: session.id, paragraphs: "1" }, signal),
   });
   const source = clientOf(session.id);
   const clientName = clientNames.get(source) || source;
@@ -66,14 +89,27 @@ export function Reader(props: {
         images: part.count,
       });
   }
+  const plan = data?.find((m) => m.plan)?.plan;
   const messages = Array.from(merged.values())
+    .map((m) =>
+      original || !m.hidden || !m.parts
+        ? m
+        : {
+            ...m,
+            body: m.parts
+              .filter((_, i) => !m.hidden?.includes(i + 1))
+              .join("")
+              .trimStart(),
+          }
+    )
+    .filter((m) => original || !m.hidden || !!m.body || !!m.images)
     .sort((a, b) => a.line - b.line)
     .filter(
       (m) =>
         mode === "all" || (mode === "patch") === (m.role === "patch_attempt")
     );
   const hits = messages.filter(
-    (m) => keyword && m.body.toLowerCase().includes(keyword.toLowerCase())
+    (m) => term && m.body.toLowerCase().includes(term.toLowerCase())
   );
   const current = hits.length ? hits[index % hits.length].line : undefined;
   useEffect(() => {
@@ -88,8 +124,16 @@ export function Reader(props: {
     const target = line
       ? pane.querySelector<HTMLElement>(`[data-line="${line}"]`)
       : pane.querySelector<HTMLElement>(".hit");
-    pane.scrollTop = target ? target.offsetTop - 16 : 0;
-  }, [current, mode, data, session.id]);
+    if (!data) return;
+    // 仅在没有显式证据跳转和搜索定位时恢复当前标签页的阅读位置。
+    pane.scrollTop = target
+      ? target.offsetTop - 16
+      : Number(sessionStorage.getItem(progressKey + mode) || 0);
+    return () => {
+      if (!term)
+        sessionStorage.setItem(progressKey + mode, String(pane.scrollTop));
+    };
+  }, [current, mode, data, session.id, term, progressKey]);
   return (
     <>
       <header className="border-b border-line px-5 lg:px-9 pt-5 lg:pt-5">
@@ -115,6 +159,49 @@ export function Reader(props: {
             {session.title}
           </Collapsible.Content>
         </Collapsible.Root>
+        {source === "documents" && (
+          <div className="hub-row">
+            <DocumentOriginal key={session.id} id={session.id} />
+            <button
+              className="act"
+              disabled={documentDownload.isPending}
+              onClick={() => documentDownload.mutate()}
+            >
+              下载上传原件
+            </button>
+            {documentDownload.error && (
+              <span role="alert">{documentDownload.error.message}</span>
+            )}
+          </div>
+        )}
+        {bookmark.error && <p role="alert">{bookmark.error.message}</p>}
+        {plan && (
+          <div className="hub-row text-xs">
+            <span>
+              {original ? "完整原文" : "已清理阅读版"} ·{" "}
+              {data?.reduce((n, m) => n + (m.hidden?.length || 0), 0)} 段
+            </span>
+            <button className="act" onClick={() => showOriginal(!original)}>
+              {original ? "返回阅读版" : "查看完整原文"}
+            </button>
+            <button
+              className="act"
+              disabled={undo.isPending}
+              onClick={() =>
+                undo.mutate({
+                  action: "paragraphs",
+                  mode: "undo",
+                  id: session.id,
+                  signature: session.signature,
+                  plan,
+                })
+              }
+            >
+              撤销段落清理
+            </button>
+            {undo.error && <span role="alert">{undo.error.message}</span>}
+          </div>
+        )}
         <h1
           title={session.title || ""}
           className="mt-3 text-[18px] lg:text-[20px] font-semibold tracking-tight line-clamp-2 break-all leading-snug"
@@ -177,6 +264,26 @@ export function Reader(props: {
                 </ToggleGroup.Item>
               ))}
           </ToggleGroup.Root>
+          <input
+            type="search"
+            className="field max-w-full"
+            aria-label="会话内查找"
+            placeholder={keyword || "会话内查找"}
+            value={local}
+            onChange={(e) => {
+              searchLocal(e.target.value);
+              setIndex(0);
+            }}
+          />
+          {term && !hits.length && <span>无匹配消息</span>}
+          {hits.length > 1 && (
+            <button
+              aria-label="上一条匹配消息"
+              onClick={() => setIndex((index + hits.length - 1) % hits.length)}
+            >
+              上一条
+            </button>
+          )}
           {hits.length > 0 && (
             <button
               id="next"
@@ -226,13 +333,85 @@ export function Reader(props: {
                 </div>
                 <div className="byline flex max-w-full flex-wrap items-center gap-x-2 min-h-8">
                   <b className="font-semibold break-words min-w-0">
-                    {patch ? "补丁尝试" : user ? "我" : clientName}
+                    {source === "documents"
+                      ? "文档正文"
+                      : patch
+                        ? "补丁尝试"
+                        : user
+                          ? "我"
+                          : clientName}
                   </b>
                   <time className="text-xs text-muted tabular-nums">
                     {message.time?.slice(0, 19).replace("T", " ") || "时间未知"}
                   </time>
+                  {message.body && (
+                    <button
+                      className="hub-action"
+                      disabled={bookmark.isPending}
+                      onClick={() =>
+                        bookmark.mutate({
+                          action: "save_card",
+                          card: {
+                            title:
+                              (session.alias ||
+                                session.aiTitle ||
+                                session.title ||
+                                session.id) +
+                              " · L" +
+                              message.line,
+                            kind: "消息收藏",
+                            status: "仅供参考",
+                            body: message.body.slice(0, 240),
+                            aliases: [],
+                            ids: [session.id],
+                            paths: session.project ? [session.project] : [],
+                            evidence: [
+                              {
+                                id: session.id,
+                                signature: session.signature,
+                                line: message.line,
+                              },
+                            ],
+                          },
+                        })
+                      }
+                    >
+                      收藏到专题
+                    </button>
+                  )}
+                  {message.body && (
+                    <a
+                      className="hub-action"
+                      onClick={() =>
+                        sessionStorage.setItem(
+                          "desk-evidence",
+                          JSON.stringify({
+                            ids: session.id,
+                            body: message.body,
+                            evidence: [
+                              {
+                                id: session.id,
+                                signature: session.signature,
+                                line: message.line,
+                              },
+                            ],
+                          })
+                        )
+                      }
+                      href={
+                        "/workspace/notebook?" +
+                        new URLSearchParams({
+                          ids: session.id,
+                          kind: "摘录",
+                          draft: "1",
+                        })
+                      }
+                    >
+                      摘录与批注
+                    </a>
+                  )}
                 </div>
-                <Body id={session.id} message={message} keyword={keyword} />
+                <Body id={session.id} message={message} keyword={term} />
               </div>
             );
           })

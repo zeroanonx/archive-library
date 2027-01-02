@@ -95,11 +95,26 @@ def refresh(db):
         ).fetchone():
             db.execute("INSERT OR IGNORE INTO dirty_turns SELECT id FROM tasks")
             db.execute("INSERT INTO archive_options VALUES('literal_turns_v1','1')")
+        # 旧库仅为资料补建文件名索引，不改写正文和证据行号。
+        if not db.execute(
+            "SELECT 1 FROM archive_options WHERE key='document_names_v1'"
+        ).fetchone():
+            db.execute(
+                "INSERT OR IGNORE INTO dirty_turns SELECT id FROM tasks WHERE id LIKE 'documents:%'"
+            )
+            db.execute("INSERT INTO archive_options VALUES('document_names_v1','1')")
         for (uid,) in db.execute("SELECT uid FROM dirty_turns").fetchall():
             db.execute("DELETE FROM turns WHERE uid=?", (uid,))
             rows = db.execute("SELECT * FROM entries WHERE id=? ORDER BY line", (uid,))
+            title = (
+                db.execute("SELECT title FROM tasks WHERE id=?", (uid,)).fetchone()
+                if uid.startswith("documents:")
+                else None
+            )
             for group in groups(rows):
                 request, summary, terms = summarize(group)
+                if title:
+                    terms.update(features(title[0]))
                 cursor = db.execute(
                     "INSERT INTO turns VALUES(?,?,?,?,?,?)",
                     (
@@ -151,7 +166,7 @@ def resolve(db, question, project, names):
     for value in project_names.read(db, "project:").values():
         mapping.setdefault(normalize(value), value)
     for card in catalog.cards(db, "逻辑项目"):
-        if card["status"] == "当前有效":
+        if catalog.current(db, card):
             for value in [card["title"], *card["aliases"]]:
                 mapping[normalize(value)] = value
     mapping.update(aliases(db))
@@ -382,6 +397,8 @@ def search(db, args):
                 "last",
             )
         }
+        if source == "documents":
+            item["original"] = {"id": row["id"], "name": row["title"]}
         if getattr(args, "category", ""):
             item["category"] = args.category
         if row["project"] in names:

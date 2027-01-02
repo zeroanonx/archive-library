@@ -21,7 +21,7 @@ import {
 import { clientNames, clientStates, readOnlyClients } from "@/constants";
 import { clientOf, sessionTitle } from "@/utils";
 import { read, download } from "@/api";
-import { Options } from "@/components/workspace/options";
+import { Options, SingleChoice } from "@/components/workspace/options";
 import type { Operation, Session, Finding, Library } from "@/type";
 import { ClientPicker, Tick } from "@/components/ui/controls";
 
@@ -233,50 +233,53 @@ export function Collect(props: {
   }
   return (
     <>
-      <HostTask kind="candidates" />
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="min-w-0 grow basis-48 sm:max-w-60">
-          <ClientPicker
-            value={source}
-            connected={clients.map(([key]) => key)}
-            counts={counts}
-            change={(key) => {
-              setSource(key);
-              list.reset();
-            }}
-          />
-        </div>
-        <div className="grow basis-36">
-          <Options
-            compact
-            title="收录范围"
-            options={["待收录", "已移除"]}
-            value={[removed ? "已移除" : "待收录"]}
-            change={(v) => {
-              setRemoved(v[0] === "已移除");
-              list.reset();
-            }}
-          />
-        </div>
-        {!removed && (
-          <div className="flex gap-3 items-center ml-auto text-[13px]">
-            <span title="同步时收录新会话和有新问答的旧会话，包含完整历史。关闭后已收录会话仍会同步。">
-              自动收录
-            </span>
-            <button
-              className="switch"
-              role="switch"
-              aria-label="自动收录当前客户端"
-              aria-checked={enabled}
-              onClick={() =>
-                props.save({ action: "automatic", source, enabled: !enabled })
-              }
-            >
-              <span />
-            </button>
+      <section className="hub-card">
+        <h2>收录来源与范围</h2>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="min-w-0 grow basis-48 sm:max-w-60">
+            <ClientPicker
+              value={source}
+              connected={clients.map(([key]) => key)}
+              counts={counts}
+              change={(key) => {
+                setSource(key);
+                list.reset();
+              }}
+            />
           </div>
-        )}
-      </div>
+          <div className="grow basis-36">
+            <Options
+              compact
+              title="收录范围"
+              options={["待收录", "已移除"]}
+              value={[removed ? "已移除" : "待收录"]}
+              change={(v) => {
+                setRemoved(v[0] === "已移除");
+                list.reset();
+              }}
+            />
+          </div>
+          {!removed && (
+            <div className="flex gap-3 items-center ml-auto text-[13px]">
+              <span title="同步时收录新会话和有新问答的旧会话，包含完整历史。关闭后已收录会话仍会同步。">
+                自动收录
+              </span>
+              <button
+                className="switch"
+                role="switch"
+                aria-label="自动收录当前客户端"
+                aria-checked={enabled}
+                onClick={() =>
+                  props.save({ action: "automatic", source, enabled: !enabled })
+                }
+              >
+                <span />
+              </button>
+            </div>
+          )}
+        </div>
+      </section>
+      <HostTask kind="candidates" />
       {list.controls}
       {error ? (
         <p role="alert">{error.message}</p>
@@ -549,19 +552,20 @@ export function LibraryTools(
           <div className="hub-row">
             <label className="flex items-center gap-2">
               检查项
-              <select
-                className="field"
+              <SingleChoice
+                title="检查项"
                 disabled={isFetching}
                 value={target}
-                onChange={(e) => {
-                  setTarget(e.target.value);
+                change={(next) => {
+                  setTarget(next);
                   setKind("");
                   setPicked([]);
                 }}
-              >
-                <option value="duplicates">重复归档</option>
-                <option value="images">失效图片</option>
-              </select>
+                options={[
+                  { value: "duplicates", label: "重复归档" },
+                  { value: "images", label: "失效图片" },
+                ]}
+              />
             </label>
             <button
               className="act primary"
@@ -589,7 +593,9 @@ export function LibraryTools(
             本次检查 {data.checked} 条 · 复用 {data.reused} 条
           </p>
         )}
-        <HostTask kind="duplicates" />
+        <div className="border-t border-line pt-3">
+          <HostTask kind="duplicates" />
+        </div>
         {isFetching && <TaskProgress label="正在检查归档" />}
         {error && <p role="alert">{error.message}</p>}
         {data &&
@@ -782,8 +788,8 @@ export function LibraryTools(
           !isFetching &&
           (kind === "duplicates" ? groups.pager : issues.pager)}
       </section>
-      <details className="border-t border-line pt-3 text-muted space-y-2">
-        <summary>快捷键</summary>
+      <details className="hub-card">
+        <summary>会话快捷键与分栏操作</summary>
         <p className="text-muted">
           / 聚焦搜索　J / K 下一个或上一个会话　F 收藏　P 置顶　Esc
           清空搜索或关闭弹窗
@@ -908,8 +914,8 @@ export function ClientSetup(props: { save: (op: Operation) => void }) {
         ))}
       </div>
       {data && (hints.length > 0 || unknown.length > 0) && (
-        <section className="setting-group">
-          <h3>待确认的来源</h3>
+        <details className="hub-card">
+          <summary>待确认的来源 · {hints.length + unknown.length}</summary>
           {hints.map(([key, state]) => (
             <div key={key} className="flex flex-wrap justify-between gap-2">
               <span className="flex items-center gap-2">
@@ -928,7 +934,7 @@ export function ClientSetup(props: { save: (op: Operation) => void }) {
             仅有应用或目录不能确认有可读会话。可让 AI 协助适配导出的 JSON 或
             JSONL，确认前不会收录。
           </p>
-        </section>
+        </details>
       )}
       {!keys.length && !isFetching && (
         <p>尚未检测到支持的本地数据。使用客户端创建会话后可重新检测。</p>
@@ -936,13 +942,28 @@ export function ClientSetup(props: { save: (op: Operation) => void }) {
       <p className="text-muted">
         保存后会一次性收录新增来源的全部可读历史，包括未归档会话。后续自动收录和定时同步需单独开启。取消接入会停止同步并关闭该来源自动收录，保留已入库记录。
       </p>
-      <button
-        className="act primary"
-        disabled={!data || isFetching}
-        onClick={() => props.save({ action: "clients", clients: selected })}
-      >
-        保存接入范围（{selected.length}）
-      </button>
+      <div className="sticky bottom-0 bg-surface border-t border-line py-3 hub-row">
+        {data && selected.some((key) => !data.connected.includes(key)) && (
+          <span className="w-full text-xs text-muted">
+            保存将收录新增来源的全部可读历史，包括未归档会话。
+          </span>
+        )}
+        {data &&
+          keys.some(
+            (key) => selected.includes(key) !== data.connected.includes(key)
+          ) && (
+            <span role="status" className="text-accent">
+              有未保存的更改
+            </span>
+          )}
+        <button
+          className="act primary ml-auto"
+          disabled={!data || isFetching}
+          onClick={() => props.save({ action: "clients", clients: selected })}
+        >
+          保存接入范围（{selected.length}）
+        </button>
+      </div>
     </>
   );
 }
